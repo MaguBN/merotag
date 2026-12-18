@@ -337,9 +337,12 @@ def test_c_interface_checks_the_arrays():
             args[position] = value
             with pytest.raises(ValueError, match="wrong shape, type or alignment"):
                 run(*args)
-    raw = memoryview(bytearray(25))[1:].cast("d")  # misaligned, with a valid type
+    # Misaligned, but with the type "d" (NumPy would export it as "=d")
+    raw = np.zeros(32, dtype=np.uint8)
+    offset = (1 - raw.ctypes.data) % 8
     args = arrays()
-    args[2] = raw if np.frombuffer(raw).ctypes.data % 8 else memoryview(bytearray(24))[:]
+    args[2] = memoryview(raw[offset : offset + 24]).cast("d")
+    assert args[2].format == "d" and args[2].shape == (3,)
     with pytest.raises(ValueError, match="start has a wrong"):
         run(*args)
     for position, value in [(0, np.asfortranarray(np.zeros((2, 4, 3)))), (0, [1.0])]:

@@ -39,7 +39,8 @@ int tn_forward_backward(const double *emis, const double *trans,
 /* Label sequence with the highest score.
 
    Inputs: emis (n_steps, n_labels), trans (n_labels, n_labels), start and end
-   (n_labels). Scores must not be NaN or +INFINITY.
+   (n_labels). Scores must not be NaN or +INFINITY. If sums of scores exceed the
+   range of double, the path and the score have no meaning.
    Outputs: path (n_steps) and its score.
 
    If log_floor is not NULL, the scores are normalised locally, as in a MEMM:

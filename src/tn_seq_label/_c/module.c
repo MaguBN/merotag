@@ -8,6 +8,7 @@
 #include <Python.h>
 
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -23,6 +24,12 @@ typedef struct {
     const char *shape;
 } Array;
 
+/* The offset of x is the alignment of double: 4 on some 32-bit systems. */
+struct double_alignment {
+    char c;
+    double x;
+};
+
 /* Get a contiguous and aligned array. A negative size in sizes accepts any value
    and is replaced by the actual one. */
 static int get_array(PyObject *object, const Array *array, Py_ssize_t *sizes,
@@ -32,11 +39,13 @@ static int get_array(PyObject *object, const Array *array, Py_ssize_t *sizes,
         PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (array->writable ? PyBUF_WRITABLE : 0);
     if (PyObject_GetBuffer(object, view, flags) < 0)
         return -1;
-    const size_t itemsize = array->type == 'd' ? sizeof(double) : 1;
+    const int is_double = array->type == 'd';
+    const size_t itemsize = is_double ? sizeof(double) : 1;
+    const size_t alignment = is_double ? offsetof(struct double_alignment, x) : 1;
     const int ndim = (int)strlen(array->shape);
     int valid = view->ndim == ndim && view->format && view->format[0] == array->type
                 && view->format[1] == '\0' && view->itemsize == (Py_ssize_t)itemsize
-                && (uintptr_t)view->buf % itemsize == 0;
+                && (uintptr_t)view->buf % alignment == 0;
     for (int k = 0; valid && k < ndim; k++) {
         Py_ssize_t *size = &sizes[strchr(DIMENSIONS, array->shape[k]) - DIMENSIONS];
         if (*size < 0)
@@ -61,7 +70,9 @@ static void release(Py_buffer *views, int count)
 static int overlap(const Py_buffer *a, const Py_buffer *b)
 {
     const uintptr_t x = (uintptr_t)a->buf, y = (uintptr_t)b->buf;
-    return a->len > 0 && b->len > 0 && x < y + (size_t)b->len && y < x + (size_t)a->len;
+    if (a->len == 0 || b->len == 0)
+        return 0;
+    return x < y ? y - x < (size_t)a->len : x - y < (size_t)b->len;
 }
 
 /* Get count arrays and check them together. On error no view is kept. */
