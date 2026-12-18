@@ -56,6 +56,9 @@ class HMM:
     ) -> "HMM":
         """Estimate log start, transition, and emission parameters from sequences.
 
+        Tokens with an unknown label, and the transitions next to them, are not
+        counted.
+
         ``data``, ``y``, and ``load_options`` are passed to ``load_data``.
         """
         seqs = load_data(data, y, sep=sep, **load_options)
@@ -70,15 +73,17 @@ class HMM:
             if len(s) == 0 or s.y is None:
                 continue
             ys = s.y
-            if any(y is None for y in ys):
-                raise ValueError("HMM training requires fully labelled sequences")
-            start[ys[0]] += 1
-            for t, (obs, st) in enumerate(zip(s.tokens, ys)):
-                cnt[st] += 1
-                emit[st][obs] += 1
-                vocab.add(obs)
-                if t:
-                    trans[ys[t - 1]][st] += 1
+            if ys[0] is not None:
+                start[ys[0]] += 1
+            prev = None
+            for obs, st in zip(s.tokens, ys):
+                if st is not None:
+                    cnt[st] += 1
+                    emit[st][obs] += 1
+                    vocab.add(obs)
+                    if prev is not None:
+                        trans[prev][st] += 1
+                prev = st
 
         if not cnt:
             raise ValueError("no labelled tokens in training data")
