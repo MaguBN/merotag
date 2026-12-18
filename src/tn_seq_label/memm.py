@@ -2,20 +2,20 @@
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 
-import joblib
 import numpy as np
-from sklearn.feature_extraction import DictVectorizer
+from scipy import sparse
 from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline
 
+from .features import FeatureConfig, FeatureIndex, sequence_features
 from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
 
-# Limits the size of the dense matrix built for one prediction batch
-_MAX_BATCH_CELLS = 2**22
+# Solvers that train one multinomial model for all labels
+_SOLVERS = ("lbfgs", "newton-cg", "sag", "saga")
 
 
 def _regularisation(C: float) -> Dict[str, float]:
@@ -39,7 +39,8 @@ class MEMMConfig:
     class_weight: Optional[str] = "balanced"
     solver: str = "lbfgs"
     prob_floor: float = 1e-6
-    sparse: bool = False
+    min_count: int = 1
+    features: FeatureConfig = field(default_factory=FeatureConfig)
 
     def to_dict(self) -> Dict:
         return {
@@ -48,7 +49,8 @@ class MEMMConfig:
             "class_weight": self.class_weight,
             "solver": self.solver,
             "prob_floor": self.prob_floor,
-            "sparse": self.sparse,
+            "min_count": self.min_count,
+            "features": self.features.to_dict(),
         }
 
     @classmethod
@@ -59,12 +61,13 @@ class MEMMConfig:
             class_weight=d.get("class_weight", "balanced"),
             solver=str(d.get("solver", "lbfgs")),
             prob_floor=float(d.get("prob_floor", 1e-6)),
-            sparse=bool(d.get("sparse", False)),
+            min_count=int(d.get("min_count", 1)),
+            features=FeatureConfig.from_dict(d.get("features", {})),
         )
 
 
 class MEMM:
-    """Supervised 1st-order MEMM (current token + previous label, Viterbi decoding)."""
+    """Supervised 1st-order MEMM (token features + previous label, Viterbi decoding)."""
 
     def __init__(
         self,
@@ -73,7 +76,8 @@ class MEMM:
         class_weight: Optional[str] = "balanced",
         solver: str = "lbfgs",
         prob_floor: float = 1e-6,
-        sparse: bool = False,
+        min_count: int = 1,
+        features: Optional[FeatureConfig] = None,
         config: Optional[MEMMConfig] = None,
     ):
         if config is not None:
@@ -82,16 +86,22 @@ class MEMM:
             class_weight = config.class_weight
             solver = config.solver
             prob_floor = config.prob_floor
-            sparse = config.sparse
+            min_count = config.min_count
+            features = config.features
+        if solver not in _SOLVERS:
+            raise ValueError(f"solver must be one of {_SOLVERS}, got {solver!r}")
         self.C = float(C)
         self.max_iter = int(max_iter)
         self.class_weight = class_weight
         self.solver = solver
         self.prob_floor = float(prob_floor)
-        self.sparse = bool(sparse)
-        self.model: Optional[Pipeline] = None
+        self.min_count = int(min_count)
+        self.cfg = features or FeatureConfig()
         self.labels: List[str] = []
-        self._cache: Dict[Tuple[str, str], np.ndarray] = {}
+        self.index = FeatureIndex(self.min_count)
+        self.W: Optional[np.ndarray] = None  # (attributes, labels)
+        self.P: Optional[np.ndarray] = None  # (previous labels + start, labels)
+        self.b: Optional[np.ndarray] = None  # (labels,)
 
     @property
     def config(self) -> MEMMConfig:
@@ -101,7 +111,8 @@ class MEMM:
             class_weight=self.class_weight,
             solver=self.solver,
             prob_floor=self.prob_floor,
-            sparse=self.sparse,
+            min_count=self.min_count,
+            features=self.cfg,
         )
 
     def fit(
@@ -112,89 +123,83 @@ class MEMM:
         sep: str = DEFAULT_SEP,
         **load_options: Any,
     ) -> "MEMM":
-        """Train the local maximum-entropy classifier over token/previous-label pairs.
+        """Train the local classifier on token features and the previous label.
 
-        ``data``, ``y``, and ``load_options`` are passed to ``load_data``.
+        ``data``, ``y``, and ``load_options`` are passed to ``load_data``. Tokens
+        with an unknown label are skipped. A token that follows one is trained
+        without a previous label.
         """
         seqs = load_data(data, y, sep=sep, **load_options)
-        X: List[Dict[str, str]] = []
-        targets: List[str] = []
-        for s in seqs:
-            if len(s) == 0 or s.y is None:
-                continue
-            prev = "START"
-            for obs, st in zip(s.tokens, s.y):
-                if st is None:
-                    prev = "START"
-                    continue
-                X.append({"obs": obs, "prev_label": prev})
-                targets.append(st)
-                prev = st
-
-        if not targets:
+        seqs = [s for s in seqs if any(lab is not None for lab in s.y or [])]
+        if not seqs:
             raise ValueError("no labelled tokens in training data")
 
-        self.model = Pipeline([
-            ("vectorizer", DictVectorizer(sparse=self.sparse)),
-            (
-                "classifier",
-                LogisticRegression(
-                    **_regularisation(self.C),
-                    max_iter=self.max_iter,
-                    class_weight=self.class_weight,
-                    solver=self.solver,
-                ),
-            ),
-        ])
-        self.model.fit(X, targets)
-        self.labels = sorted(set(targets))
-        self._cache = {}
+        labels = sorted({lab for s in seqs for lab in s.y if lab is not None})
+        lab2id = {lab: k for k, lab in enumerate(labels)}
+        start = len(labels)
+        feats: List[List[str]] = []
+        targets: List[int] = []
+        prev_rows: List[int] = []
+        prev_cols: List[int] = []
+        for s in seqs:
+            prev: Optional[int] = start
+            for attrs, lab in zip(sequence_features(s, self.cfg), s.y):
+                if lab is None:
+                    prev = None
+                    continue
+                if prev is not None:
+                    prev_rows.append(len(targets))
+                    prev_cols.append(prev)
+                feats.append(attrs)
+                prev = lab2id[lab]
+                targets.append(prev)
+
+        index = FeatureIndex(self.min_count).fit([feats])
+        previous = sparse.csr_matrix(
+            (np.ones(len(prev_rows)), (prev_rows, prev_cols)),
+            shape=(len(targets), start + 1),
+        )
+        X = sparse.hstack([index.transform(feats), previous]).tocsr()
+        classifier = LogisticRegression(
+            **_regularisation(self.C),
+            max_iter=self.max_iter,
+            class_weight=self.class_weight,
+            solver=self.solver,
+        )
+        classifier.fit(X, targets)
+        coef, intercept = classifier.coef_, classifier.intercept_
+        if len(labels) == 2:  # scikit-learn stores only the second label
+            coef = np.vstack([np.zeros_like(coef), coef])
+            intercept = np.array([0.0, intercept[0]])
+
+        self.labels = labels
+        self.index = index
+        self.W = coef[:, : len(index)].T.copy()
+        self.P = coef[:, len(index) :].T.copy()
+        self.b = np.array(intercept, dtype=float)
         return self
 
-    def _cache_logp(self, seqs: Iterable[Sequence]) -> None:
-        """Compute the missing token/previous-label log-probabilities in batches."""
-        if self.model is None:
-            raise RuntimeError("model must be fitted before prediction")
-        first, rest = set(), set()
-        for s in seqs:
-            tokens = s.tokens
-            first.update(tokens[:1])
-            rest.update(tokens[1:])
-        pairs = [(obs, "START") for obs in first]
-        pairs += [(obs, lab) for obs in rest for lab in self.labels]
-        pairs = [key for key in pairs if key not in self._cache]
-
-        classes = list(self.model.classes_)
-        n_features = len(self.model.named_steps["vectorizer"].vocabulary_)
-        size = min(4096, max(1, _MAX_BATCH_CELLS // n_features))
-        for k in range(0, len(pairs), size):
-            batch = pairs[k : k + size]
-            probs = self.model.predict_proba(
-                [{"obs": obs, "prev_label": prev} for obs, prev in batch]
-            )
-            logp = np.full((len(batch), len(self.labels)), self.prob_floor)
-            for j, lab in enumerate(self.labels):
-                if lab in classes:
-                    logp[:, j] = probs[:, classes.index(lab)]
-            logp = np.log(np.maximum(logp, self.prob_floor))
-            self._cache.update(zip(batch, logp))
+    def _log_probs(self, scores: np.ndarray) -> np.ndarray:
+        """Normalise scores over the last axis and apply the probability floor."""
+        scores = scores - scores.max(axis=-1, keepdims=True)
+        scores -= np.log(np.exp(scores).sum(axis=-1, keepdims=True))
+        return np.maximum(scores, np.log(self.prob_floor))
 
     def predict_one(self, seq: Union[Sequence, List[Any]]) -> List[str]:
         """Decode the best labels for a ``Sequence`` or list of tokens (Viterbi)."""
         seq = as_sequence(seq)
         if len(seq) == 0:
             return []
-        self._cache_logp([seq])
+        if self.W is None or self.P is None or self.b is None:
+            raise RuntimeError("model must be fitted before prediction")
 
-        obs = seq.tokens
         n_labels = len(self.labels)
-        dp = self._cache[(obs[0], "START")]
+        X = self.index.transform(sequence_features(seq, self.cfg))
+        base = np.asarray(X @ self.W) + self.b
+        dp = self._log_probs(base[0] + self.P[n_labels])
         back = []
-        for t in range(1, len(obs)):
-            cand = np.stack([
-                dp[i] + self._cache[(obs[t], self.labels[i])]
-                for i in range(n_labels)
-            ])
+        for scores in base[1:]:
+            cand = dp[:, None] + self._log_probs(scores + self.P[:n_labels])
             b = cand.argmax(axis=0)
             back.append(b)
             dp = cand[b, np.arange(n_labels)]
@@ -211,35 +216,37 @@ class MEMM:
     ) -> List[List[str]]:
         """Decode label sequences for any input accepted by ``load_data``."""
         seqs = load_data(data, sep=sep, **load_options)
-        if any(len(s) for s in seqs):
-            self._cache_logp(seqs)
         return [self.predict_one(s) for s in seqs]
 
-    def save(self, path: Union[str, Path]) -> None:
-        """Save trained pipeline, labels, and configuration with ``joblib``."""
-        if self.model is None:
+    def to_dict(self) -> Dict:
+        """Serialise model parameters and hyperparameters to a JSON-safe dict."""
+        if self.W is None or self.P is None or self.b is None:
             raise RuntimeError("model must be fitted before serialisation")
-        joblib.dump(
-            {
-                "schema": "supervised_memm_joblib_v1",
-                "pipeline": self.model,
-                "labels": self.labels,
-                "config": self.config.to_dict(),
-            },
-            path,
-        )
+        return {
+            "format": "tn-seq-label-memm/1",
+            "labels": self.labels,
+            "attributes": sorted(self.index.attr2id, key=self.index.attr2id.get),
+            "W": self.W.tolist(),
+            "P": self.P.tolist(),
+            "b": self.b.tolist(),
+            "config": self.config.to_dict(),
+        }
+
+    def save(self, path: Union[str, Path]) -> None:
+        """Save model to a JSON file."""
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(self.to_dict(), f)
 
     @classmethod
     def load(cls, path: Union[str, Path]) -> "MEMM":
-        """Load a saved MEMM ``joblib`` artifact."""
-        data = joblib.load(path)
-        cfg = (
-            MEMMConfig.from_dict(data["config"])
-            if "config" in data
-            else MEMMConfig()
-        )
-        model = cls(config=cfg)
-        model.model = data["pipeline"]
-        model.labels = list(data["labels"])
-        model._cache = {}
+        """Load a saved MEMM JSON file."""
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        model = cls(config=MEMMConfig.from_dict(d["config"]))
+        model.labels = list(d["labels"])
+        model.index.attr2id = {a: k for k, a in enumerate(d["attributes"])}
+        shape = (len(d["attributes"]), len(model.labels))
+        model.W = np.array(d["W"], dtype=float).reshape(shape)
+        model.P = np.array(d["P"], dtype=float)
+        model.b = np.array(d["b"], dtype=float)
         return model

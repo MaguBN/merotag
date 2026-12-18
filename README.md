@@ -7,7 +7,7 @@ Traditional NLP models for sequence labelling (**HMM**, **MEMM**, and **Linear-C
 | Model | Class | Training & Decoding | Persistence |
 | :--- | :--- | :--- | :--- |
 | Hidden Markov Model | `HMM` | Supervised 1st-order counts with add-alpha smoothing; log-space Viterbi | JSON (`save` / `load`) |
-| Maximum Entropy Markov Model | `MEMM` | `DictVectorizer` + `LogisticRegression` (`scikit-learn`); Viterbi over log-probabilities | `joblib` (`save` / `load`) |
+| Maximum Entropy Markov Model | `MEMM` | Token features and previous label with `LogisticRegression` (`scikit-learn`); Viterbi over log-probabilities | JSON (`save` / `load`) |
 | Conditional Random Field | `LinearChainCRF` | 1st-order linear-chain CRF in NumPy/SciPy; log-space Forward-Backward, L-BFGS-B with L2, Viterbi, marginals | JSON (`save` / `load`) |
 
 ## Structure
@@ -16,7 +16,7 @@ Traditional NLP models for sequence labelling (**HMM**, **MEMM**, and **Linear-C
 src/tn_seq_label/
 ├── __init__.py   # Public package exports
 ├── io.py         # Sequence dataclass, data loading (files, tables, in-memory), label validation
-├── features.py   # Sparse feature extraction (FeatureConfig, FeatureIndex) for CRF
+├── features.py   # Sparse feature extraction (FeatureConfig, FeatureIndex) for MEMM and CRF
 ├── hmm.py        # HMM and HMMConfig
 ├── memm.py       # MEMM and MEMMConfig
 └── crf.py        # LinearChainCRF, CRFConfig, Forward-Backward, and Viterbi
@@ -25,7 +25,7 @@ tests/
 ├── test_load_data.py # Input format, separator, and data source tests
 ├── test_tables.py # DataFrame, array, separate label, and one-token-per-row tests
 ├── test_hmm.py   # HMM training, OOV smoothing, and JSON round-trip tests
-├── test_memm.py  # MEMM training, sparse mode, and joblib round-trip tests
+├── test_memm.py  # MEMM training, features, brute-force Viterbi, and JSON round-trip tests
 └── test_crf.py   # Brute-force FB/Viterbi checks, finite-difference gradients, and JSON round-trip tests
 ```
 
@@ -54,8 +54,8 @@ hmm_preds = HMM.load("hmm.json").predict_one(sample)
 
 # MEMM
 memm = MEMM(C=1.0).fit(train)
-memm.save("memm.joblib")
-memm_preds = MEMM.load("memm.joblib").predict_one(sample)
+memm.save("memm.json")
+memm_preds = MEMM.load("memm.json").predict_one(sample)
 
 # Linear-Chain CRF
 crf = LinearChainCRF(c2=1.0).fit(train)
@@ -65,9 +65,9 @@ crf_preds = crf_loaded.predict_one(sample)
 crf_marginals = crf_loaded.marginals(sample)
 ```
 
-### Optional CRF features
+### MEMM and CRF features
 
-Two feature groups are off by default:
+`MEMM` and `LinearChainCRF` use the same token features, set with `FeatureConfig`. `FeatureConfig(identity_only=True)` uses only the token itself, which trains faster. Two feature groups are off by default:
 
 - `word_tracking`: marks words that occur earlier in the sequence.
 - `line_flow`: adds the words of earlier lines. It has no effect on single-line sequences.
@@ -75,7 +75,9 @@ Two feature groups are off by default:
 ```python
 from tn_seq_label import FeatureConfig
 
-crf = LinearChainCRF(features=FeatureConfig(word_tracking=True, line_flow=True))
+features = FeatureConfig(word_tracking=True, line_flow=True)
+memm = MEMM(features=features)
+crf = LinearChainCRF(features=features)
 ```
 
 `word_tracking` also accepts a regular expression for words that name something defined in the sequence, such as variables in source code. Only these words are then tracked, with the words they were defined from, and `line_flow` adds the role of each token in lines that start with one of them:
@@ -84,8 +86,6 @@ crf = LinearChainCRF(features=FeatureConfig(word_tracking=True, line_flow=True))
 features = FeatureConfig(word_tracking=r"var\d+", line_flow=True)
 crf = LinearChainCRF(features=features)
 ```
-
-Only load `joblib` files from trusted sources: loading one can execute code.
 
 ## Input Data
 
@@ -137,9 +137,17 @@ model = HMM().fit(df, group_col="sentence_id", text_col="token", label_col="labe
 ```
 
 - Cells may hold text or lists. A `tokens` column is used before `text`.
-- Missing labels are read as unknown. `HMM` requires every token of a labelled sequence to have a label.
+- Missing labels are read as unknown (see below).
 - Integer labels in a `Dataset` are converted to the names it declares. Elsewhere they are converted to text.
 - NumPy arrays and series of strings are read as lists. Numeric matrices and tensors are not supported.
+
+### Unknown labels
+
+Training data may contain tokens with an unknown label (`None` or a missing value):
+
+- `HMM` does not count these tokens or the transitions next to them.
+- `MEMM` skips these tokens and trains the token after them without a previous label.
+- `LinearChainCRF` sums over all possible labels for these tokens.
 
 ### Options
 
