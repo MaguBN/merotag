@@ -65,6 +65,14 @@ crf_preds = crf_loaded.predict_one(sample)
 crf_marginals = crf_loaded.marginals(sample)
 ```
 
+The CRF can also use features for source code whose variables are named `var1`, `var2`, and so on. They are off by default:
+
+```python
+from tn_seq_label import FeatureConfig
+
+crf = LinearChainCRF(features=FeatureConfig(var_tracking=True, dataflow=True))
+```
+
 Only load `joblib` files from trusted sources: loading one can execute code.
 
 ## Input Data

@@ -44,14 +44,18 @@ def _var_id(tok: str) -> Optional[str]:
 
 @dataclass
 class FeatureConfig:
-    """Configurable feature groups for ``sequence_features``."""
+    """Configurable feature groups for ``sequence_features``.
+
+    ``var_tracking`` and ``dataflow`` describe source code whose variables are
+    named ``var``, ``var1``, ``var2``, and so on. They are off by default.
+    """
 
     window: int = 2
     affixes: Tuple[int, ...] = (2, 3)
     line_bag: bool = True
     cross_line: bool = True
-    var_tracking: bool = True
-    dataflow: bool = True
+    var_tracking: bool = False
+    dataflow: bool = False
     identity_only: bool = False
 
     def to_dict(self) -> Dict:

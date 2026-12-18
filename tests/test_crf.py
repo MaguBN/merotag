@@ -182,7 +182,7 @@ def test_token_class_var_tracking_and_dataflow_features():
     assert token_class("function_name2") == "FUNC"
     assert token_class("4096") == "NUM"
     s = Sequence([["var1", "read"], ["var2", "round", "var1"], ["print", "var2"]])
-    f = sequence_features(s)
+    f = sequence_features(s, FeatureConfig(var_tracking=True, dataflow=True))
     assert "var_seen=False" in f[0] and "var_rhs=NONE" in f[0]
     assert "var_seen=True" in f[4] and "var_rhs=read" in f[4]
     assert "BOL" in f[2] and "EOL" in f[4] and "first_line" in f[0]
@@ -196,3 +196,16 @@ def test_weights_must_match_number_of_sequences():
     seqs = _toy_sequences()
     with pytest.raises(ValueError, match="2 weights for 4 sequences"):
         LinearChainCRF().fit(seqs, weights=[1.0, 2.0])
+
+
+def test_code_features_are_off_by_default():
+    s = Sequence([["var1", "read"], ["var2", "round", "var1"], ["print", "var2"]])
+    code = ("var_", "role", "rhs_", "lhs_", "hist")
+    assert not any(f.startswith(code) for pos in sequence_features(s) for f in pos)
+
+
+def test_code_features_setting_is_saved(tmp_path):
+    cfg = FeatureConfig(var_tracking=True, dataflow=True)
+    path = tmp_path / "crf.json"
+    LinearChainCRF(features=cfg).fit(_toy_sequences()).save(path)
+    assert LinearChainCRF.load(path).cfg == cfg
