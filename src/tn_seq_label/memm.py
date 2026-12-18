@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import joblib
 import numpy as np
@@ -11,7 +11,7 @@ from sklearn.feature_extraction import DictVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
-from .io import Sequence
+from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
 
 
 @dataclass
@@ -88,8 +88,14 @@ class MEMM:
             sparse=self.sparse,
         )
 
-    def fit(self, seqs: Iterable[Sequence]) -> "MEMM":
-        """Train the local maximum-entropy classifier over token/previous-label pairs."""
+    def fit(
+        self, data: Any, sep: str = DEFAULT_SEP, **load_options: Any
+    ) -> "MEMM":
+        """Train the local maximum-entropy classifier over token/previous-label pairs.
+
+        ``data`` and ``load_options`` are passed to ``load_data``.
+        """
+        seqs = load_data(data, sep=sep, **load_options)
         X: List[Dict[str, str]] = []
         y: List[str] = []
         for s in seqs:
@@ -137,8 +143,9 @@ class MEMM:
             ])
         return self._cache[key]
 
-    def predict_one(self, seq: Sequence) -> List[str]:
-        """Decode the highest-scoring label sequence for ``seq`` using Viterbi."""
+    def predict_one(self, seq: Union[Sequence, List[Any]]) -> List[str]:
+        """Decode the best labels for a ``Sequence`` or list of tokens (Viterbi)."""
+        seq = as_sequence(seq)
         if len(seq) == 0:
             return []
         if self.model is None:
@@ -164,8 +171,11 @@ class MEMM:
             path.append(k)
         return [self.labels[idx] for idx in path[::-1]]
 
-    def predict(self, seqs: Iterable[Sequence]) -> List[List[str]]:
-        """Decode label sequences for a collection of ``Sequence`` objects."""
+    def predict(
+        self, data: Any, sep: str = DEFAULT_SEP, **load_options: Any
+    ) -> List[List[str]]:
+        """Decode label sequences for any input accepted by ``load_data``."""
+        seqs = load_data(data, sep=sep, **load_options)
         return [self.predict_one(s) for s in seqs]
 
     def save(self, path: Union[str, Path]) -> None:

@@ -4,14 +4,14 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence as PySequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence as PySequence, Tuple, Union
 
 import numpy as np
 from scipy import sparse
 from scipy.optimize import minimize
 
 from .features import FeatureConfig, FeatureIndex, sequence_features
-from .io import Sequence
+from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
 
 
 @dataclass
@@ -257,13 +257,21 @@ class LinearChainCRF:
 
     def fit(
         self,
-        seqs: Iterable[Sequence],
+        data: Any,
         weights: Optional[PySequence[float]] = None,
+        sep: str = DEFAULT_SEP,
+        **load_options: Any,
     ) -> "LinearChainCRF":
-        """Train with L-BFGS-B (merges identical sequences into weighted entries)."""
-        seq_list = list(seqs)
+        """Train with L-BFGS-B (merges identical sequences into weighted entries).
+
+        ``data`` and ``load_options`` are passed to ``load_data``. ``weights``
+        has one value per loaded sequence.
+        """
+        seq_list = load_data(data, sep=sep, **load_options)
         if weights is None:
             weights = [1.0] * len(seq_list)
+        elif len(weights) != len(seq_list):
+            raise ValueError(f"{len(weights)} weights for {len(seq_list)} sequences")
         merged: Dict[tuple, int] = {}
         uniq: List[Sequence] = []
         wts: List[float] = []
@@ -309,8 +317,9 @@ class LinearChainCRF:
             self.index.transform(sequence_features(seq, self.cfg)) @ self.W
         )
 
-    def predict_one(self, seq: Sequence) -> List[str]:
-        """Decode the highest-scoring label sequence for ``seq`` using Viterbi."""
+    def predict_one(self, seq: Union[Sequence, List[Any]]) -> List[str]:
+        """Decode the best labels for a ``Sequence`` or list of tokens (Viterbi)."""
+        seq = as_sequence(seq)
         if len(seq) == 0:
             return []
         if self.U is None or self.s is None or self.e is None:
@@ -318,12 +327,16 @@ class LinearChainCRF:
         path, _ = viterbi(self._emissions(seq), self.U, self.s, self.e)
         return [self.labels[k] for k in path]
 
-    def predict(self, seqs: Iterable[Sequence]) -> List[List[str]]:
-        """Decode label sequences for a collection of ``Sequence`` objects."""
+    def predict(
+        self, data: Any, sep: str = DEFAULT_SEP, **load_options: Any
+    ) -> List[List[str]]:
+        """Decode label sequences for any input accepted by ``load_data``."""
+        seqs = load_data(data, sep=sep, **load_options)
         return [self.predict_one(s) for s in seqs]
 
-    def marginals(self, seq: Sequence) -> List[Dict[str, float]]:
+    def marginals(self, seq: Union[Sequence, List[Any]]) -> List[Dict[str, float]]:
         """Return per-position marginal label probabilities from forward-backward."""
+        seq = as_sequence(seq)
         if len(seq) == 0:
             return []
         if self.U is None or self.s is None or self.e is None:
@@ -331,8 +344,9 @@ class LinearChainCRF:
         _, node, _ = forward_backward(self._emissions(seq), self.U, self.s, self.e)
         return [dict(zip(self.labels, row.tolist())) for row in node]
 
-    def log_likelihood(self, seq: Sequence) -> float:
+    def log_likelihood(self, seq: Union[Sequence, List[Any]]) -> float:
         """Compute conditional log-likelihood of ``seq`` under the fitted model."""
+        seq = as_sequence(seq)
         if self.U is None or self.s is None or self.e is None:
             raise RuntimeError("model must be fitted before scoring")
         em = self._emissions(seq)

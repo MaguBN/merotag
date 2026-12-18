@@ -86,10 +86,10 @@ def test_viterbi_vs_brute_force(n_steps, n_labels):
 
 def _toy_sequences():
     data = [
-        "var::taint GET::taint\nvar::ntaint mysql_real_escape_string::san var::taint\necho::und var::ntaint",
-        "var::taint POST::taint\necho::und var::taint",
-        "var::taint GET::taint\nvar::ntaint CAST_NUM::san var::taint\nvar::und mysql_connect::und",
-        "var::taint SESSION::taint\nvar::taint SQL_QUERY::taint var::taint\nmysql_query::und",
+        "the::DET dog::NOUN barks::VERB\nit::PRON runs::VERB",
+        "a::DET cat::NOUN\nshe::PRON sleeps::VERB",
+        "the::DET cat::NOUN sees::VERB\na::DET dog::NOUN",
+        "she::PRON sees::VERB the::DET dog::NOUN\nit::PRON barks::VERB",
     ]
     return [parse_ann_text(d, name=str(k)) for k, d in enumerate(data)]
 
@@ -139,7 +139,7 @@ def test_none_labels_marginalised_in_training():
     assert None not in m.labels
     ll = m.log_likelihood(seqs[1])
     assert ll <= 0.0
-    full = parse_ann_text("var::taint POST::taint\necho::und var::taint")
+    full = parse_ann_text("a::DET cat::NOUN\nshe::PRON sleeps::VERB")
     assert ll >= m.log_likelihood(full) - 1e-9
 
 
@@ -181,12 +181,18 @@ def test_token_class_var_tracking_and_dataflow_features():
     assert token_class("var3_1") == "VAR_IDX"
     assert token_class("function_name2") == "FUNC"
     assert token_class("4096") == "NUM"
-    s = Sequence([["var1", "GET"], ["var2", "CAST_NUM", "var1"], ["echo", "var2"]])
+    s = Sequence([["var1", "read"], ["var2", "round", "var1"], ["print", "var2"]])
     f = sequence_features(s)
     assert "var_seen=False" in f[0] and "var_rhs=NONE" in f[0]
-    assert "var_seen=True" in f[4] and "var_rhs=GET" in f[4]
+    assert "var_seen=True" in f[4] and "var_rhs=read" in f[4]
     assert "BOL" in f[2] and "EOL" in f[4] and "first_line" in f[0]
-    assert "var_def=CAST_NUM" in f[6] and "var_def=GET" in f[6]
-    assert "role=LHS" in f[2] and "lhs_from=CAST_NUM" in f[2]
-    assert "role=RHS" in f[4] and "rhs_gov=CAST_NUM" in f[4]
-    assert "role=STMT" in f[5] and "hist=GET" in f[5] and "hist=CAST_NUM" in f[5]
+    assert "var_def=round" in f[6] and "var_def=read" in f[6]
+    assert "role=LHS" in f[2] and "lhs_from=round" in f[2]
+    assert "role=RHS" in f[4] and "rhs_gov=round" in f[4]
+    assert "role=STMT" in f[5] and "hist=read" in f[5] and "hist=round" in f[5]
+
+
+def test_weights_must_match_number_of_sequences():
+    seqs = _toy_sequences()
+    with pytest.raises(ValueError, match="2 weights for 4 sequences"):
+        LinearChainCRF().fit(seqs, weights=[1.0, 2.0])
