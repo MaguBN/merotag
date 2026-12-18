@@ -233,6 +233,8 @@ print(seqs[0].tokens, seqs[0].y)
 pytest -v
 ```
 
+GitHub Actions runs the tests on Linux, Windows, and macOS with Python 3.10 to 3.15 (`.github/workflows/ci.yml`). It also tests the minimum dependency versions, Python without the GIL, an installation without a C compiler, and the C code with memory checks.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
