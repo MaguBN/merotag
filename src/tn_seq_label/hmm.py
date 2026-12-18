@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Union
 import numpy as np
 
 from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
+from .kernels import resolve_backend, viterbi
 from .persistence import load_state, save_state, state_to_json
 
 _FORMAT = "tn-seq-label-hmm/1"
@@ -34,12 +35,22 @@ class HMMConfig:
 
 
 class HMM:
-    """Supervised 1st-order HMM with add-alpha smoothing and Viterbi decoding."""
+    """Supervised 1st-order HMM with add-alpha smoothing and Viterbi decoding.
 
-    def __init__(self, alpha: float = 1.0, config: Optional[HMMConfig] = None):
+    ``backend`` is ``"auto"`` (C if compiled), ``"c"`` or ``"python"``. The
+    attribute ``backend`` holds the one in use. It is not saved with the model.
+    """
+
+    def __init__(
+        self,
+        alpha: float = 1.0,
+        config: Optional[HMMConfig] = None,
+        backend: str = "auto",
+    ):
         if config is not None:
             alpha = config.alpha
         self.alpha = float(alpha)
+        self.backend = resolve_backend(backend)
         self.labels: List[str] = []
         self.start_counts: Optional[Counter] = None
         self.trans_counts: Optional[Dict[str, Counter]] = None
@@ -179,20 +190,9 @@ class HMM:
 
         labels = self.labels
         em = np.array([self._emission(obs) for obs in seq.tokens])
-        delta = self.start + em[0]
-        back = []
-        for t in range(1, len(em)):
-            cand = delta[:, None] + self.trans
-            b = cand.argmax(axis=0)
-            back.append(b)
-            delta = cand[b, np.arange(len(labels))] + em[t]
-
-        k = int(np.argmax(delta))
-        path = [k]
-        for b in reversed(back):
-            k = int(b[k])
-            path.append(k)
-        return [labels[idx] for idx in path[::-1]]
+        end = np.zeros(len(labels))
+        path, _ = viterbi(em, self.trans, self.start, end, backend=self.backend)
+        return [labels[k] for k in path]
 
     def predict(
         self, data: Any, *, sep: str = DEFAULT_SEP, **load_options: Any
@@ -242,10 +242,10 @@ class HMM:
         save_state(path, self._state())
 
     @classmethod
-    def load(cls, path: Union[str, Path]) -> "HMM":
+    def load(cls, path: Union[str, Path], *, backend: str = "auto") -> "HMM":
         """Load a model written by ``save``."""
         d = load_state(path, _FORMAT)
-        model = cls(config=HMMConfig.from_dict(d["config"]))
+        model = cls(config=HMMConfig.from_dict(d["config"]), backend=backend)
         labels, vocabulary = d["labels"], d["vocabulary"]
         start = np.asarray(d["start_counts"]).tolist()
         trans = np.asarray(d["transition_counts"]).tolist()

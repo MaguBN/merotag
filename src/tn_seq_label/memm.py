@@ -13,6 +13,7 @@ from sklearn.linear_model import LogisticRegression
 
 from .features import FeatureConfig, FeatureIndex, resize, sequence_features
 from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
+from .kernels import resolve_backend, viterbi
 from .persistence import load_state, save_state, state_to_json
 
 _FORMAT = "tn-seq-label-memm/1"
@@ -74,7 +75,11 @@ class MEMMConfig:
 
 
 class MEMM:
-    """Supervised 1st-order MEMM (token features + previous label, Viterbi decoding)."""
+    """Supervised 1st-order MEMM (token features + previous label, Viterbi decoding).
+
+    ``backend`` is ``"auto"`` (C if compiled), ``"c"`` or ``"python"``. The
+    attribute ``backend`` holds the one in use. It is not saved with the model.
+    """
 
     def __init__(
         self,
@@ -86,6 +91,7 @@ class MEMM:
         min_count: int = 1,
         features: Optional[FeatureConfig] = None,
         config: Optional[MEMMConfig] = None,
+        backend: str = "auto",
     ):
         if config is not None:
             C = config.C
@@ -104,6 +110,7 @@ class MEMM:
         self.prob_floor = float(prob_floor)
         self.min_count = int(min_count)
         self.cfg = features or FeatureConfig()
+        self.backend = resolve_backend(backend)
         self.labels: List[str] = []
         self.index = FeatureIndex(self.min_count)
         self.W: Optional[np.ndarray] = None  # (attributes, labels)
@@ -262,12 +269,6 @@ class MEMM:
         grad = np.vstack([np.asarray(X.T @ error), error.sum(axis=0)]).ravel()
         return value, grad + shift / self.C
 
-    def _log_probs(self, scores: np.ndarray) -> np.ndarray:
-        """Normalise scores over the last axis and apply the probability floor."""
-        scores = scores - scores.max(axis=-1, keepdims=True)
-        scores -= np.log(np.exp(scores).sum(axis=-1, keepdims=True))
-        return np.maximum(scores, np.log(self.prob_floor))
-
     def predict_one(self, seq: Union[Sequence, List[Any]]) -> List[str]:
         """Decode the best labels for a ``Sequence`` or list of tokens (Viterbi)."""
         seq = as_sequence(seq)
@@ -279,20 +280,15 @@ class MEMM:
         n_labels = len(self.labels)
         X = self.index.transform(sequence_features(seq, self.cfg))
         base = np.asarray(X @ self.W) + self.b
-        dp = self._log_probs(base[0] + self.P[n_labels])
-        back = []
-        for scores in base[1:]:
-            cand = dp[:, None] + self._log_probs(scores + self.P[:n_labels])
-            b = cand.argmax(axis=0)
-            back.append(b)
-            dp = cand[b, np.arange(n_labels)]
-
-        k = int(np.argmax(dp))
-        path = [k]
-        for b in reversed(back):
-            k = int(b[k])
-            path.append(k)
-        return [self.labels[idx] for idx in path[::-1]]
+        path, _ = viterbi(
+            base,
+            self.P[:n_labels],
+            self.P[n_labels],
+            np.zeros(n_labels),
+            float(np.log(self.prob_floor)),
+            self.backend,
+        )
+        return [self.labels[k] for k in path]
 
     def predict(
         self, data: Any, *, sep: str = DEFAULT_SEP, **load_options: Any
@@ -324,10 +320,10 @@ class MEMM:
         save_state(path, self._state())
 
     @classmethod
-    def load(cls, path: Union[str, Path]) -> "MEMM":
+    def load(cls, path: Union[str, Path], *, backend: str = "auto") -> "MEMM":
         """Load a model written by ``save``."""
         d = load_state(path, _FORMAT)
-        model = cls(config=MEMMConfig.from_dict(d["config"]))
+        model = cls(config=MEMMConfig.from_dict(d["config"]), backend=backend)
         model.labels = list(d["labels"])
         model.index.attr2id = {a: k for k, a in enumerate(d["attributes"])}
         n_attrs, n_labels = len(d["attributes"]), len(model.labels)

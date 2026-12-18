@@ -16,6 +16,7 @@ from tn_seq_label import (
     sequence_features,
 )
 from tn_seq_label import memm as memm_module
+from tn_seq_label.kernels import _normalise
 
 
 def _toy_sequences():
@@ -116,7 +117,7 @@ def test_memm_log_probs_match_scikit_learn(monkeypatch, n_labels):
     scores = X[:, :n] @ model.W + X[:, n:] @ model.P + model.b
     expected = fitted["model"].predict_proba(X)
     assert expected.shape[1] == len(model.labels) >= n_labels
-    assert np.allclose(np.exp(model._log_probs(scores)), expected, atol=1e-12)
+    assert np.allclose(np.exp(_normalise(scores, np.log(model.prob_floor))), expected, atol=1e-12)
 
 
 def test_memm_viterbi_vs_brute_force():
@@ -129,7 +130,7 @@ def test_memm_viterbi_vs_brute_force():
     def score(path):
         previous = (n,) + path[:-1]
         return sum(
-            model._log_probs(base[t] + model.P[p])[k]
+            _normalise(base[t] + model.P[p], np.log(model.prob_floor))[k]
             for t, (p, k) in enumerate(zip(previous, path))
         )
 

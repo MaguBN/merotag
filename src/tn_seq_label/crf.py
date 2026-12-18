@@ -11,6 +11,12 @@ from scipy.optimize import minimize
 
 from .features import FeatureConfig, FeatureIndex, resize, sequence_features
 from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
+from .kernels import (
+    forward_backward,
+    forward_backward_batch,
+    resolve_backend,
+    viterbi,
+)
 from .persistence import load_state, save_state, state_to_json
 
 _FORMAT = "tn-seq-label-crf/1"
@@ -46,95 +52,6 @@ class CRFConfig:
         )
 
 
-def _lse(x: np.ndarray, axis: int) -> np.ndarray:
-    """Numerically stable log-sum-exp that tolerates all -inf slices."""
-    m = np.max(x, axis=axis, keepdims=True)
-    m_safe = np.where(np.isfinite(m), m, 0.0)
-    with np.errstate(divide="ignore"):
-        out = np.log(np.sum(np.exp(x - m_safe), axis=axis, keepdims=True)) + m_safe
-    return np.squeeze(out, axis=axis)
-
-
-def forward_backward_batch(
-    emis: np.ndarray,
-    trans: np.ndarray,
-    start: np.ndarray,
-    end: np.ndarray,
-    mask: Optional[np.ndarray] = None,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Log-space forward-backward for a batch of equal-length sequences.
-
-    emis: (N, T, L), trans: (L, L), start/end: (L,), optional mask: (N, T, L) bool.
-    Returns ``(logZ (N,), node marginals (N, T, L), summed edge marginals (N, L, L))``.
-    """
-    n_batch, n_steps, n_labels = emis.shape
-    e = emis if mask is None else np.where(mask, emis, -np.inf)
-    alpha = np.empty((n_batch, n_steps, n_labels))
-    beta = np.empty((n_batch, n_steps, n_labels))
-    alpha[:, 0] = start + e[:, 0]
-    for t in range(1, n_steps):
-        alpha[:, t] = _lse(alpha[:, t - 1, :, None] + trans, axis=1) + e[:, t]
-    beta[:, n_steps - 1] = end
-    for t in range(n_steps - 2, -1, -1):
-        beta[:, t] = _lse(
-            trans + (e[:, t + 1] + beta[:, t + 1])[:, None, :],
-            axis=2,
-        )
-    log_z = _lse(alpha[:, n_steps - 1] + end, axis=1)
-    node = np.exp(alpha + beta - log_z[:, None, None])
-    edge = np.zeros((n_batch, n_labels, n_labels))
-    if n_steps > 1:
-        x = (
-            alpha[:, :-1, :, None]
-            + trans
-            + (e[:, 1:] + beta[:, 1:])[:, :, None, :]
-            - log_z[:, None, None, None]
-        )
-        edge = np.exp(x).sum(axis=1)
-    return log_z, node, edge
-
-
-def forward_backward(
-    emis: np.ndarray,
-    trans: np.ndarray,
-    start: np.ndarray,
-    end: np.ndarray,
-    mask: Optional[np.ndarray] = None,
-) -> Tuple[float, np.ndarray, np.ndarray]:
-    """Single-sequence wrapper around ``forward_backward_batch``."""
-    log_z, node, edge = forward_backward_batch(
-        emis[None],
-        trans,
-        start,
-        end,
-        None if mask is None else mask[None],
-    )
-    return float(log_z[0]), node[0], edge[0]
-
-
-def viterbi(
-    emis: np.ndarray,
-    trans: np.ndarray,
-    start: np.ndarray,
-    end: np.ndarray,
-) -> Tuple[List[int], float]:
-    """Return the highest-scoring label index sequence and its score."""
-    n_steps, n_labels = emis.shape
-    delta = start + emis[0]
-    back = np.zeros((n_steps, n_labels), dtype=np.int64)
-    for t in range(1, n_steps):
-        cand = delta[:, None] + trans
-        back[t] = np.argmax(cand, axis=0)
-        delta = cand[back[t], np.arange(n_labels)] + emis[t]
-    delta = delta + end
-    best = int(np.argmax(delta))
-    path = [best]
-    for t in range(n_steps - 1, 0, -1):
-        best = int(back[t, best])
-        path.append(best)
-    return path[::-1], float(np.max(delta))
-
-
 def sequence_score(
     emis: np.ndarray,
     trans: np.ndarray,
@@ -148,7 +65,11 @@ def sequence_score(
 
 
 class LinearChainCRF:
-    """First-order linear-chain CRF trained by L-BFGS-B with L2 regularisation."""
+    """First-order linear-chain CRF trained by L-BFGS-B with L2 regularisation.
+
+    ``backend`` is ``"auto"`` (C if compiled), ``"c"`` or ``"python"``. The
+    attribute ``backend`` holds the one in use. It is not saved with the model.
+    """
 
     def __init__(
         self,
@@ -159,6 +80,7 @@ class LinearChainCRF:
         features: Optional[FeatureConfig] = None,
         verbose: bool = False,
         config: Optional[CRFConfig] = None,
+        backend: str = "auto",
     ):
         if config is not None:
             c2 = config.c2
@@ -172,6 +94,7 @@ class LinearChainCRF:
         self.min_count = min_count
         self.cfg = features or FeatureConfig()
         self.verbose = verbose
+        self.backend = resolve_backend(backend)
         self.labels: List[str] = []
         self.index = FeatureIndex(min_count)
         self.W: Optional[np.ndarray] = None
@@ -253,7 +176,9 @@ class LinearChainCRF:
             em = E[rows].reshape(len(ids), n_steps, -1)
             mk = np.stack([masks[n] for n in ids])
             w = w_all[ids]
-            log_z, node, edge = forward_backward_batch(em, U, s, e)
+            log_z, node, edge = forward_backward_batch(
+                em, U, s, e, backend=self.backend
+            )
             gU += np.tensordot(w, edge, axes=1)
             if fully_labelled:
                 # A single path is allowed: use its score and counts directly
@@ -264,7 +189,9 @@ class LinearChainCRF:
                 log_zc += U[y[:, :-1], y[:, 1:]].sum(axis=1)
                 np.subtract.at(gU, (y[:, :-1], y[:, 1:]), w[:, None])
             else:
-                log_zc, cnode, cedge = forward_backward_batch(em, U, s, e, mk)
+                log_zc, cnode, cedge = forward_backward_batch(
+                    em, U, s, e, mk, backend=self.backend
+                )
                 gU -= np.tensordot(w, cedge, axes=1)
             nll += float(w @ (log_z - log_zc))
             dn = (node - cnode) * w[:, None, None]
@@ -394,7 +321,9 @@ class LinearChainCRF:
             return []
         if self.U is None or self.s is None or self.e is None:
             raise RuntimeError("model must be fitted before prediction")
-        path, _ = viterbi(self._emissions(seq), self.U, self.s, self.e)
+        path, _ = viterbi(
+            self._emissions(seq), self.U, self.s, self.e, backend=self.backend
+        )
         return [self.labels[k] for k in path]
 
     def predict(
@@ -411,7 +340,9 @@ class LinearChainCRF:
             return []
         if self.U is None or self.s is None or self.e is None:
             raise RuntimeError("model must be fitted before prediction")
-        _, node, _ = forward_backward(self._emissions(seq), self.U, self.s, self.e)
+        _, node, _ = forward_backward(
+            self._emissions(seq), self.U, self.s, self.e, backend=self.backend
+        )
         return [dict(zip(self.labels, row.tolist())) for row in node]
 
     def log_likelihood(self, seq: Union[Sequence, List[Any]]) -> float:
@@ -420,13 +351,16 @@ class LinearChainCRF:
         if self.U is None or self.s is None or self.e is None:
             raise RuntimeError("model must be fitted before scoring")
         em = self._emissions(seq)
-        log_z, _, _ = forward_backward(em, self.U, self.s, self.e)
+        log_z, _, _ = forward_backward(
+            em, self.U, self.s, self.e, backend=self.backend
+        )
         log_zc, _, _ = forward_backward(
             em,
             self.U,
             self.s,
             self.e,
             self._masks([seq], self.labels)[0],
+            self.backend,
         )
         return float(log_zc - log_z)
 
@@ -460,10 +394,12 @@ class LinearChainCRF:
         save_state(path, self._state())
 
     @classmethod
-    def load(cls, path: Union[str, Path]) -> "LinearChainCRF":
+    def load(
+        cls, path: Union[str, Path], *, backend: str = "auto"
+    ) -> "LinearChainCRF":
         """Load a model written by ``save``."""
         d = load_state(path, _FORMAT)
-        m = cls(features=FeatureConfig.from_dict(d["features"]), **d["hyper"])
+        m = cls(features=FeatureConfig.from_dict(d["features"]), backend=backend, **d["hyper"])
         m.labels = list(d["labels"])
         m.index.attr2id = {a: k for k, a in enumerate(d["attributes"])}
         shapes = m._shapes(len(m.index), len(m.labels))

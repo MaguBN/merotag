@@ -158,9 +158,9 @@ def test_fully_labelled_objective_matches_constrained_forward_backward(monkeypat
     calls = []
     original = crf_module.forward_backward_batch
 
-    def counted(emis, trans, start, end, mask=None):
+    def counted(emis, trans, start, end, mask=None, backend="auto"):
         calls.append(mask)
-        return original(emis, trans, start, end, mask)
+        return original(emis, trans, start, end, mask, backend)
 
     monkeypatch.setattr(crf_module, "forward_backward_batch", counted)
     value, grad = model._objective(theta, X, offsets, masks, weights)

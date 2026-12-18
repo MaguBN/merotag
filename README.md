@@ -8,7 +8,7 @@ Traditional NLP models for sequence labelling (**HMM**, **MEMM**, and **Linear-C
 | :--- | :--- | :--- | :--- |
 | Hidden Markov Model | `HMM` | Supervised 1st-order counts with add-alpha smoothing; log-space Viterbi | Start, transition, and emission counts |
 | Maximum Entropy Markov Model | `MEMM` | Token features and previous label with `LogisticRegression` (`scikit-learn`); Viterbi over log-probabilities | Attribute weights `W`, previous-label weights `P`, intercept `b` |
-| Conditional Random Field | `LinearChainCRF` | 1st-order linear-chain CRF in NumPy/SciPy; log-space Forward-Backward, L-BFGS-B with L2, Viterbi, marginals | Attribute weights `W`, transitions `U`, start `s`, end `e` |
+| Conditional Random Field | `LinearChainCRF` | 1st-order linear-chain CRF; Forward-Backward, L-BFGS-B with L2, Viterbi, marginals | Attribute weights `W`, transitions `U`, start `s`, end `e` |
 
 ## Structure
 
@@ -18,17 +18,23 @@ src/tn_seq_label/
 ├── io.py         # Sequence dataclass, data loading (files, tables, in-memory), label validation
 ├── features.py   # Sparse feature extraction (FeatureConfig, FeatureIndex) for MEMM and CRF
 ├── persistence.py # Model files (JSON, NumPy, safetensors)
+├── kernels.py    # Forward-Backward and Viterbi in Python, and choice of backend
+├── _c/           # Forward-Backward and Viterbi in C
 ├── hmm.py        # HMM and HMMConfig
 ├── memm.py       # MEMM and MEMMConfig
-└── crf.py        # LinearChainCRF, CRFConfig, Forward-Backward, and Viterbi
+└── crf.py        # LinearChainCRF and CRFConfig
 tests/
 ├── test_io.py    # Parsing, validation, and order restoration tests
 ├── test_load_data.py # Input format, separator, and data source tests
 ├── test_tables.py # DataFrame, array, separate label, and one-token-per-row tests
 ├── test_persistence.py # Model file and continued training tests
+├── test_kernels.py # C and Python comparison and C speed tests
 ├── test_hmm.py   # HMM training, OOV smoothing, and round-trip tests
 ├── test_memm.py  # MEMM training, features, brute-force Viterbi, and round-trip tests
 └── test_crf.py   # Brute-force FB/Viterbi checks, finite-difference gradients, and round-trip tests
+benchmarks/
+└── backends.py   # C and Python timings
+setup.py          # Compiles the C code
 ```
 
 ## Installation
@@ -36,6 +42,8 @@ tests/
 ```bash
 pip install -e ".[dev]"
 ```
+
+The installation compiles the C code. Without a C compiler, the package is installed with Python only. Run the command again after changing a file in `_c/`.
 
 ## Usage (Train, Save, Execute)
 
@@ -95,6 +103,22 @@ crf.save("crf.npz")
 New labels and words are added in all models. With `min_count` above 1, `MEMM` and `LinearChainCRF` count features in the new data only, so a small update can leave out new words.
 
 If `fit` or `update` fails or is interrupted, the model is unchanged.
+
+### C and Python backends
+
+Forward-Backward (CRF training and marginals) and Viterbi (prediction in all models) are written in C and in Python. The `backend` option of each model and of `load` chooses one:
+
+- `"auto"` (default): C if it is compiled, otherwise Python.
+- `"c"`: C, or an error if it is not compiled.
+- `"python"`: Python.
+
+```python
+crf = LinearChainCRF(backend="python")
+crf = LinearChainCRF.load("crf.json", backend="auto")
+print(crf.backend)  # the backend in use: "c" or "python"
+```
+
+Model files do not depend on the backend. `python benchmarks/backends.py` compares the speed of both.
 
 ### MEMM and CRF features
 

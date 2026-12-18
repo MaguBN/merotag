@@ -16,6 +16,8 @@ build/
 dist/
 *.egg-info/
 .eggs/
+*.so
+*.pyd
 
 # Coverage
 .coverage

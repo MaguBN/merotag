@@ -26,8 +26,12 @@ dev = [
     "safetensors>=0.4",
 ]
 
+[tool.setuptools]
+include-package-data = false  # the C source is only in the sdist
+
 [tool.setuptools.packages.find]
 where = ["src"]
+namespaces = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
