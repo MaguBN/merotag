@@ -40,6 +40,7 @@ class HMM:
         self.emit: Optional[Dict[str, Counter]] = None
         self.den: Optional[List[float]] = None
         self.unk: Optional[List[float]] = None
+        self._emissions: Dict[str, np.ndarray] = {}
 
     @property
     def config(self) -> HMMConfig:
@@ -101,7 +102,21 @@ class HMM:
         self.emit = emit
         self.den = [cnt[a] + a_smooth * vocab_size for a in labels]
         self.unk = [math.log(a_smooth / self.den[k]) for k in range(len(labels))]
+        self._emissions = {}
         return self
+
+    def _emission(self, obs: str) -> np.ndarray:
+        """Return the log emission score of ``obs`` per label, cached for known tokens."""
+        row = self._emissions.get(obs)
+        if row is None:
+            counts = [self.emit[a].get(obs, 0) for a in self.labels]
+            if not any(counts):
+                return np.array(self.unk)
+            row = np.array([
+                math.log((c + self.alpha) / den) for c, den in zip(counts, self.den)
+            ])
+            self._emissions[obs] = row
+        return row
 
     def predict_one(self, seq: Union[Sequence, List[Any]]) -> List[str]:
         """Decode the best labels for a ``Sequence`` or list of tokens (Viterbi)."""
@@ -112,11 +127,7 @@ class HMM:
             raise RuntimeError("model must be fitted before prediction")
 
         labels = self.labels
-        a_smooth = self.alpha
-        em = np.array([
-            [math.log((self.emit[a][obs] + a_smooth) / self.den[k]) for k, a in enumerate(labels)]
-            for obs in seq.tokens
-        ])
+        em = np.array([self._emission(obs) for obs in seq.tokens])
         delta = self.start + em[0]
         back = []
         for t in range(1, len(em)):

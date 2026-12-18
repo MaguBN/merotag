@@ -1,4 +1,6 @@
 """Tests for supervised HMM training, decoding, and JSON persistence."""
+import math
+
 import pytest
 
 from tn_seq_label import HMM, HMMConfig, Sequence, parse_ann_text
@@ -44,3 +46,18 @@ def test_hmm_errors_on_empty_or_unfitted():
         model.predict_one(parse_ann_text("the dog"))
     with pytest.raises(ValueError):
         model.fit([parse_ann_text("the dog")])
+
+
+def test_hmm_cached_emissions_match_counts_and_reset_on_fit():
+    seqs = _toy_sequences()
+    model = HMM(alpha=0.5).fit(seqs)
+    model.predict([["the", "unseen", "cat"]])
+    assert set(model._emissions) == {"the", "cat"}
+    for obs in ("the", "cat", "unseen"):
+        expected = [
+            math.log((model.emit[a][obs] + 0.5) / den)
+            for a, den in zip(model.labels, model.den)
+        ]
+        assert model._emission(obs).tolist() == expected
+    model.fit(seqs[:1])
+    assert model._emissions == {}
