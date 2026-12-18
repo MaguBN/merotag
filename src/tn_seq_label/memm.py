@@ -1,9 +1,10 @@
 """Supervised Maximum Entropy Markov Model (MEMM) with LogisticRegression + Viterbi."""
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import joblib
 import numpy as np
@@ -11,7 +12,19 @@ from sklearn.feature_extraction import DictVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
-from .io import Sequence
+from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
+
+
+def _regularisation(C: float) -> Dict[str, float]:
+    """Return the ``LogisticRegression`` argument equivalent to ``C``.
+
+    scikit-learn 1.10 replaced ``C`` with ``alpha = 1 / C``.
+    """
+    if not C > 0:
+        raise ValueError(f"C must be positive, got {C}")
+    if "alpha" in inspect.signature(LogisticRegression).parameters:
+        return {"alpha": 1.0 / C}
+    return {"C": C}
 
 
 @dataclass
@@ -88,10 +101,21 @@ class MEMM:
             sparse=self.sparse,
         )
 
-    def fit(self, seqs: Iterable[Sequence]) -> "MEMM":
-        """Train the local maximum-entropy classifier over token/previous-label pairs."""
+    def fit(
+        self,
+        data: Any,
+        y: Any = None,
+        *,
+        sep: str = DEFAULT_SEP,
+        **load_options: Any,
+    ) -> "MEMM":
+        """Train the local maximum-entropy classifier over token/previous-label pairs.
+
+        ``data``, ``y``, and ``load_options`` are passed to ``load_data``.
+        """
+        seqs = load_data(data, y, sep=sep, **load_options)
         X: List[Dict[str, str]] = []
-        y: List[str] = []
+        targets: List[str] = []
         for s in seqs:
             if len(s) == 0 or s.y is None:
                 continue
@@ -101,10 +125,10 @@ class MEMM:
                     prev = "START"
                     continue
                 X.append({"obs": obs, "prev_label": prev})
-                y.append(st)
+                targets.append(st)
                 prev = st
 
-        if not y:
+        if not targets:
             raise ValueError("no labelled tokens in training data")
 
         self.model = Pipeline([
@@ -112,15 +136,15 @@ class MEMM:
             (
                 "classifier",
                 LogisticRegression(
-                    C=self.C,
+                    **_regularisation(self.C),
                     max_iter=self.max_iter,
                     class_weight=self.class_weight,
                     solver=self.solver,
                 ),
             ),
         ])
-        self.model.fit(X, y)
-        self.labels = sorted(set(y))
+        self.model.fit(X, targets)
+        self.labels = sorted(set(targets))
         self._cache = {}
         return self
 
@@ -137,8 +161,9 @@ class MEMM:
             ])
         return self._cache[key]
 
-    def predict_one(self, seq: Sequence) -> List[str]:
-        """Decode the highest-scoring label sequence for ``seq`` using Viterbi."""
+    def predict_one(self, seq: Union[Sequence, List[Any]]) -> List[str]:
+        """Decode the best labels for a ``Sequence`` or list of tokens (Viterbi)."""
+        seq = as_sequence(seq)
         if len(seq) == 0:
             return []
         if self.model is None:
@@ -164,8 +189,11 @@ class MEMM:
             path.append(k)
         return [self.labels[idx] for idx in path[::-1]]
 
-    def predict(self, seqs: Iterable[Sequence]) -> List[List[str]]:
-        """Decode label sequences for a collection of ``Sequence`` objects."""
+    def predict(
+        self, data: Any, *, sep: str = DEFAULT_SEP, **load_options: Any
+    ) -> List[List[str]]:
+        """Decode label sequences for any input accepted by ``load_data``."""
+        seqs = load_data(data, sep=sep, **load_options)
         return [self.predict_one(s) for s in seqs]
 
     def save(self, path: Union[str, Path]) -> None:

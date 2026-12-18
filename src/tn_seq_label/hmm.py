@@ -6,11 +6,11 @@ import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
 
-from .io import Sequence
+from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
 
 
 @dataclass
@@ -45,8 +45,19 @@ class HMM:
     def config(self) -> HMMConfig:
         return HMMConfig(alpha=self.alpha)
 
-    def fit(self, seqs: Iterable[Sequence]) -> "HMM":
-        """Estimate log start, transition, and emission parameters from sequences."""
+    def fit(
+        self,
+        data: Any,
+        y: Any = None,
+        *,
+        sep: str = DEFAULT_SEP,
+        **load_options: Any,
+    ) -> "HMM":
+        """Estimate log start, transition, and emission parameters from sequences.
+
+        ``data``, ``y``, and ``load_options`` are passed to ``load_data``.
+        """
+        seqs = load_data(data, y, sep=sep, **load_options)
         a_smooth = self.alpha
         start: Counter = Counter()
         trans: Dict[str, Counter] = defaultdict(Counter)
@@ -92,8 +103,9 @@ class HMM:
         self.unk = [math.log(a_smooth / self.den[k]) for k in range(len(labels))]
         return self
 
-    def predict_one(self, seq: Sequence) -> List[str]:
-        """Decode the highest-scoring label sequence for ``seq`` using Viterbi."""
+    def predict_one(self, seq: Union[Sequence, List[Any]]) -> List[str]:
+        """Decode the best labels for a ``Sequence`` or list of tokens (Viterbi)."""
+        seq = as_sequence(seq)
         if len(seq) == 0:
             return []
         if self.start is None or self.trans is None or self.emit is None or self.den is None:
@@ -120,8 +132,11 @@ class HMM:
             path.append(k)
         return [labels[idx] for idx in path[::-1]]
 
-    def predict(self, seqs: Iterable[Sequence]) -> List[List[str]]:
-        """Decode label sequences for a collection of ``Sequence`` objects."""
+    def predict(
+        self, data: Any, *, sep: str = DEFAULT_SEP, **load_options: Any
+    ) -> List[List[str]]:
+        """Decode label sequences for any input accepted by ``load_data``."""
+        seqs = load_data(data, sep=sep, **load_options)
         return [self.predict_one(s) for s in seqs]
 
     def to_dict(self) -> Dict:

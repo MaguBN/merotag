@@ -1,12 +1,33 @@
-"""I/O and parsing helpers for annotated token sequences (`.ann` and CSV)."""
+"""Loading and parsing of token sequences from files, tables, and in-memory data."""
 from __future__ import annotations
 
 import csv
 import json
 import os
-import warnings
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence as PySequence, Tuple
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence as PySequence,
+    Tuple,
+    Union,
+)
+
+PathLike = Union[str, "os.PathLike[str]"]
+
+DEFAULT_SEP = "::"
+TEXT_EXTENSIONS = (".ann", ".txt")
+SUPPORTED_EXTENSIONS = TEXT_EXTENSIONS + (
+    ".csv",
+    ".tsv",
+    ".json",
+    ".jsonl",
+    ".conll",
+    ".conllu",
+)
 
 
 class AnnotationError(ValueError):
@@ -61,18 +82,236 @@ def check_label(
     label_set: Optional[Iterable[str]],
     where: str,
 ) -> str:
-    """Validate one label (strips legacy trailing '?' with a warning)."""
-    if lab is not None and len(lab) > 1 and lab.endswith("?"):
-        warnings.warn(
-            f"{where}: legacy trailing '?' in label {lab!r} stripped",
-            stacklevel=3,
-        )
-        lab = lab[:-1]
+    """Check that a label is not empty and belongs to ``label_set``, if given."""
     allowed = None if label_set is None else set(label_set)
-    if not lab or "?" in lab or (allowed is not None and lab not in allowed):
+    if not lab or (allowed is not None and lab not in allowed):
         exp = f"one of {sorted(allowed)}" if allowed is not None else "a non-empty label"
         raise AnnotationError(f"{where}: invalid label {lab!r}; expected {exp}")
     return lab
+
+
+def _check_sep(sep: str) -> None:
+    if not isinstance(sep, str) or not sep or any(c.isspace() for c in sep):
+        raise ValueError(f"sep must be a non-empty string without whitespace, got {sep!r}")
+
+
+def _split_lines(seq: Sequence, reverse_lines: bool) -> List[Sequence]:
+    """Split ``seq`` into one sequence per line."""
+    return [
+        Sequence(
+            [ln],
+            None if seq.labels is None else [seq.labels[k]],
+            _make_order([ln], reverse_lines),
+            name=f"{seq.name}:{k}",
+            meta=dict(seq.meta),
+        )
+        for k, ln in enumerate(seq.lines)
+    ]
+
+
+def _plain(x: Any) -> Any:
+    """Convert arrays and series (NumPy, pandas, polars) to Python objects."""
+    if isinstance(x, (str, list, tuple, dict)):
+        return x
+    for method in ("tolist", "to_list"):
+        convert = getattr(x, method, None)
+        if callable(convert):
+            return convert()
+    return x
+
+
+def _is_missing(x: Any) -> bool:
+    """Return whether ``x`` is ``None``, NaN, or a pandas missing value."""
+    if x is None:
+        return True
+    if hasattr(x, "__len__"):
+        return False
+    try:
+        return bool(x != x)
+    except TypeError:  # pandas.NA has no truth value
+        return True
+
+
+def _label_text(x: Any, names: Optional[PySequence[str]] = None) -> Optional[str]:
+    """Convert one label to text; missing labels become ``None``.
+
+    ``names`` maps integer labels to names, with negative values as missing.
+    """
+    x = _plain(x)
+    if _is_missing(x):
+        return None
+    if isinstance(x, float) and x.is_integer():  # integer column with missing values
+        x = int(x)
+    if names is not None and isinstance(x, int):
+        if x < 0:
+            return None
+        if x >= len(names):
+            raise AnnotationError(f"label {x} is out of range for {len(names)} names")
+        return names[x]
+    return str(x)
+
+
+def _parse_labels(
+    raw: Any, names: Optional[PySequence[str]] = None
+) -> List[Optional[str]]:
+    """Flatten labels given as a list, nested lists, a JSON list, or plain text."""
+    if isinstance(raw, str):
+        try:
+            labs = json.loads(raw)
+        except json.JSONDecodeError:
+            labs = None
+        if not isinstance(labs, list):
+            return list(raw.split())
+    else:
+        labs = _plain(raw)
+    if not isinstance(labs, (list, tuple)):
+        raise AnnotationError(f"labels must be a list or a string, got {labs!r}")
+    flat: List[Optional[str]] = []
+    for item in map(_plain, labs):
+        group = item if isinstance(item, (list, tuple)) else [item]
+        flat.extend(_label_text(lab, names) for lab in group)
+    return flat
+
+
+def _table_kind(data: Any) -> Optional[str]:
+    """Recognise a table by its interface, without importing any library."""
+    if hasattr(data, "columns") and hasattr(data, "iter_rows"):
+        return "polars"
+    if hasattr(data, "columns") and hasattr(data, "iloc"):
+        return "pandas"
+    if hasattr(data, "column_names") and hasattr(data, "features"):
+        return "huggingface"
+    return None
+
+
+def _table_rows(
+    data: Any, label_col: Optional[str]
+) -> Tuple[List[Dict[str, Any]], Optional[List[str]]]:
+    """Return the rows of a table and its label names, if it declares them."""
+    kind = _table_kind(data)
+    if kind == "polars":
+        return list(data.iter_rows(named=True)), None
+    if kind == "pandas":
+        return data.to_dict("records"), None
+    feature = (data.features or {}).get(label_col)
+    while feature is not None and not hasattr(feature, "names"):
+        if isinstance(feature, (list, tuple)):
+            feature = feature[0] if feature else None
+        else:
+            feature = getattr(feature, "feature", None)
+    return list(data), None if feature is None else list(feature.names)
+
+
+def _group_rows(
+    rows: Iterable[Any],
+    where: str,
+    text_col: str,
+    label_col: Optional[str],
+    group_col: str,
+    reverse_lines: bool,
+    label_set: Optional[Iterable[str]],
+    names: Optional[PySequence[str]] = None,
+) -> List[Sequence]:
+    """Build sequences from rows with one token each, grouped by ``group_col``.
+
+    Groups keep the order of first appearance. A row without a group value
+    belongs to the group of the previous row.
+    """
+    groups: Dict[str, List[Tuple[str, Optional[str]]]] = {}
+    group: Optional[str] = None
+    for k, row in enumerate(rows):
+        at = f"{where}: row {k}"
+        if not isinstance(row, dict):
+            raise AnnotationError(f"{at}: group_col requires rows with named columns")
+        for col in (group_col, text_col):
+            if col not in row:
+                raise ValueError(f"{at}: column {col!r} not found in {list(row)}")
+        value = row[group_col]
+        if not _is_missing(value) and value != "":
+            group = _label_text(value)
+        if group is None:
+            raise AnnotationError(f"{at}: missing value in {group_col!r}")
+        token = row[text_col]
+        if _is_missing(token) or token == "":
+            raise AnnotationError(
+                f"{at}: missing token in {text_col!r} (pandas.read_csv reads text "
+                "such as 'NA' and 'null' as missing unless keep_default_na=False)"
+            )
+        label = row.get(label_col) if label_col else None
+        groups.setdefault(group, []).append(
+            (str(token), None if label == "" else _label_text(label, names))
+        )
+    out: List[Sequence] = []
+    for group, pairs in groups.items():
+        labelled = any(lab is not None for _, lab in pairs)
+        items: List[Any] = list(pairs) if labelled else [tok for tok, _ in pairs]
+        seq = as_sequence(items, group, reverse_lines, label_set)
+        seq.meta = {group_col: group}
+        out.append(seq)
+    return out
+
+
+def _pair_sequences(
+    data: Any,
+    y: Any,
+    reverse_lines: bool,
+    label_set: Optional[Iterable[str]],
+) -> List[Sequence]:
+    """Combine separate lists of token sequences and label sequences."""
+    single = (Sequence, str, os.PathLike, dict)
+    for value in (data, y):
+        if isinstance(value, single) or _table_kind(value) is not None:
+            raise TypeError(
+                "y requires data as a list of token lists and y as a list of label "
+                "lists; use label_col for tables and files"
+            )
+    xs, ys = list(_plain(data)), list(_plain(y))
+    if len(xs) != len(ys):
+        raise ValueError(f"{len(xs)} token sequences for {len(ys)} label sequences")
+    out: List[Sequence] = []
+    for k, (tokens, labels) in enumerate(zip(xs, ys)):
+        tokens = _plain(tokens)
+        if not isinstance(tokens, (list, tuple)) or not all(
+            isinstance(t, str) for t in tokens
+        ):
+            raise TypeError(f"item {k}: y requires data as lists of string tokens")
+        seq = as_sequence(tokens, str(k), reverse_lines, label_set)
+        if not _is_missing(labels):
+            seq.labels = _align_labels(
+                seq.lines,
+                _parse_labels(labels),
+                f"item {k}",
+                label_set,
+                allow_unknown=True,
+            )
+        out.append(seq)
+    return out
+
+
+def _align_labels(
+    lines: List[List[str]],
+    flat: List[Optional[str]],
+    where: str,
+    label_set: Optional[Iterable[str]],
+    allow_unknown: bool = False,
+) -> List[List[Optional[str]]]:
+    """Arrange flat labels in the layout of ``lines`` and validate them."""
+    n = sum(len(ln) for ln in lines)
+    if len(flat) != n:
+        raise ValueError(f"{where}: {len(flat)} labels for {n} tokens")
+    allowed = None if label_set is None else tuple(label_set)
+    it = iter(flat)
+    out: List[List[Optional[str]]] = []
+    for ln in lines:
+        row: List[Optional[str]] = []
+        for _ in ln:
+            lab = next(it)
+            if lab is None and allow_unknown:
+                row.append(None)
+            else:
+                row.append(check_label(lab, allowed, where))
+        out.append(row)
+    return out
 
 
 def parse_ann_text(
@@ -81,15 +320,24 @@ def parse_ann_text(
     reverse_lines: bool = False,
     label_set: Optional[Iterable[str]] = None,
     require_labels: bool = False,
+    sep: str = DEFAULT_SEP,
+    annotated: Optional[bool] = None,
 ) -> Sequence:
-    """Parse lines of ``token::LABEL`` pairs (or plain unlabelled tokens)."""
+    """Parse lines of ``token<sep>LABEL`` pairs (or plain unlabelled tokens).
+
+    The label follows the last ``sep`` in each token. ``annotated=None`` treats
+    the text as labelled if any token contains ``sep``; ``False`` keeps every
+    token unchanged and ``True`` requires a label on every token.
+    """
+    _check_sep(sep)
     allowed = None if label_set is None else tuple(label_set)
     rows = [raw.strip().split() for raw in text.splitlines()]
     rows = [(n, r) for n, r in enumerate(rows, 1) if r]
-    annotated = any("::" in t for _, r in rows for t in r)
+    if annotated is None:
+        annotated = any(sep in t for _, r in rows for t in r)
     if not annotated and require_labels:
         raise AnnotationError(
-            f"{name or '<text>'}: no annotated tokens (expected token::LABEL)"
+            f"{name or '<text>'}: no annotated tokens (expected token{sep}LABEL)"
         )
     lines: List[List[str]] = []
     labels: List[List[Optional[str]]] = []
@@ -99,9 +347,9 @@ def parse_ann_text(
         for t in toks:
             where = f"{name or '<text>'}:{n}: token {t!r}"
             if annotated:
-                if "::" not in t:
-                    raise AnnotationError(f"{where}: missing ::LABEL")
-                obs, lab = t.rsplit("::", 1)
+                if sep not in t:
+                    raise AnnotationError(f"{where}: missing {sep}LABEL")
+                obs, lab = t.rsplit(sep, 1)
                 ll.append(check_label(lab, allowed, where))
             else:
                 obs = t
@@ -117,47 +365,42 @@ def parse_ann_text(
 
 
 def load_ann_file(
-    path: str,
+    path: PathLike,
     reverse_lines: bool = False,
     per_line: bool = False,
     label_set: Optional[Iterable[str]] = None,
+    sep: str = DEFAULT_SEP,
+    require_labels: bool = True,
+    annotated: Optional[bool] = None,
 ) -> List[Sequence]:
-    """Load one ``.ann`` file as a single sequence or one sequence per line."""
-    with open(path, encoding="utf-8", errors="replace") as f:
+    """Load one text file as a single sequence or one sequence per line."""
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
         seq = parse_ann_text(
             f.read(),
             name=os.path.basename(path),
             reverse_lines=reverse_lines,
             label_set=label_set,
-            require_labels=True,
+            require_labels=require_labels,
+            sep=sep,
+            annotated=annotated,
         )
-    if not per_line:
-        return [seq]
-    assert seq.labels is not None
-    return [
-        Sequence(
-            [ln],
-            [lb],
-            _make_order([ln], reverse_lines),
-            name=f"{seq.name}:{k}",
-        )
-        for k, (ln, lb) in enumerate(zip(seq.lines, seq.labels))
-    ]
+    return _split_lines(seq, reverse_lines) if per_line else [seq]
 
 
 def load_ann_dir(
-    folder: str,
+    folder: PathLike,
     reverse_lines: bool = False,
     per_line: bool = False,
     label_set: Optional[Iterable[str]] = None,
     meta: Optional[Dict[str, str]] = None,
+    sep: str = DEFAULT_SEP,
 ) -> List[Sequence]:
     """Load all ``*.ann`` files in ``folder`` in sorted filename order."""
     out: List[Sequence] = []
     for fn in sorted(os.listdir(folder)):
         if fn.endswith(".ann"):
             for seq in load_ann_file(
-                os.path.join(folder, fn), reverse_lines, per_line, label_set
+                os.path.join(folder, fn), reverse_lines, per_line, label_set, sep
             ):
                 seq.meta.update(meta or {})
                 out.append(seq)
@@ -165,50 +408,407 @@ def load_ann_dir(
 
 
 def load_csv(
-    path: str,
-    code_col: str = "text",
+    path: PathLike,
+    text_col: str = "text",
     label_col: Optional[str] = "labels",
     reverse_lines: bool = False,
     label_set: Optional[Iterable[str]] = None,
+    sep: str = DEFAULT_SEP,
+    delimiter: str = ",",
+    annotated: Optional[bool] = None,
+    group_col: Optional[str] = None,
 ) -> List[Sequence]:
-    """Load a CSV containing a token sequence column and optional labels column."""
+    """Load a CSV with a token sequence column and an optional labels column.
+
+    Rows with a value in ``label_col`` keep their tokens unchanged; other rows
+    may hold ``token<sep>LABEL`` pairs. With ``group_col``, each row holds one
+    token and rows with the same value in that column form a sequence.
+    """
     csv.field_size_limit(1 << 30)
     out: List[Sequence] = []
-    with open(path, newline="", encoding="utf-8") as f:
-        for k, row in enumerate(csv.DictReader(f)):
-            code = row.get(code_col) or ""
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f, delimiter=delimiter)
+        if reader.fieldnames is not None and text_col not in reader.fieldnames:
+            raise ValueError(
+                f"{path}: column {text_col!r} not found in {list(reader.fieldnames)}"
+            )
+        if group_col is not None:
+            return _group_rows(
+                reader,
+                os.fspath(path),
+                text_col,
+                label_col,
+                group_col,
+                reverse_lines,
+                label_set,
+            )
+        for k, row in enumerate(reader):
+            raw = (row.get(label_col) or "").strip() if label_col else ""
             seq = parse_ann_text(
-                code,
+                row.get(text_col) or "",
                 name=str(row.get("id", k)),
                 reverse_lines=reverse_lines,
                 label_set=label_set,
+                sep=sep,
+                annotated=False if raw else annotated,
             )
-            raw = (row.get(label_col) or "").strip() if label_col else ""
             if raw:
-                try:
-                    labs = json.loads(raw)
-                    flat = [
-                        lab
-                        for ln in labs
-                        for lab in (ln if isinstance(ln, list) else [ln])
-                    ]
-                except (json.JSONDecodeError, TypeError):
-                    flat = raw.split()
-                n = sum(len(ln) for ln in seq.lines)
-                if len(flat) != n:
-                    raise ValueError(f"row {k}: {len(flat)} labels for {n} tokens")
-                it = iter(flat)
-                where = f"{path}: row {k}"
-                seq.labels = [
-                    [check_label(next(it), label_set, where) for _ in ln]
-                    for ln in seq.lines
-                ]
+                seq.labels = _align_labels(
+                    seq.lines, _parse_labels(raw), f"{path}: row {k}", label_set
+                )
             seq.meta = {
                 key: val
                 for key, val in row.items()
-                if key not in (code_col, label_col)
+                if key not in (text_col, label_col)
             }
             out.append(seq)
+    return out
+
+
+def as_sequence(
+    data: Any,
+    name: str = "",
+    reverse_lines: bool = False,
+    label_set: Optional[Iterable[str]] = None,
+) -> Sequence:
+    """Convert a list or array of tokens or ``(token, label)`` pairs to a ``Sequence``.
+
+    ``Sequence`` objects are returned unchanged. A missing label is unknown.
+    """
+    if isinstance(data, Sequence):
+        return data
+    where = name or "<data>"
+    if isinstance(data, (str, bytes, dict)):
+        raise TypeError(
+            f"{where}: expected a Sequence, a list of tokens, or a list of "
+            f"(token, label) pairs, got {type(data).__name__}; "
+            "use parse_ann_text for text"
+        )
+    items = [_plain(x) for x in _plain(data)]
+    labels: Optional[List[List[Optional[str]]]] = None
+    if all(isinstance(x, str) for x in items):
+        lines = [items] if items else []
+    elif all(
+        isinstance(x, (list, tuple)) and len(x) == 2 and isinstance(x[0], str)
+        for x in items
+    ):
+        lines = [[x[0] for x in items]]
+        flat = [_label_text(x[1]) for x in items]
+        labels = _align_labels(lines, flat, where, label_set, allow_unknown=True)
+    else:
+        raise AnnotationError(
+            f"{where}: expected only string tokens or only (token, label) pairs"
+        )
+    return Sequence(lines, labels, _make_order(lines, reverse_lines), name=name)
+
+
+def _record_to_sequence(
+    rec: Any,
+    name: str,
+    where: str,
+    text_col: str,
+    label_col: Optional[str],
+    reverse_lines: bool,
+    label_set: Optional[Iterable[str]],
+    sep: str,
+    annotated: Optional[bool],
+    names: Optional[PySequence[str]] = None,
+) -> Sequence:
+    """Convert one record (dict, list, array, or text) to a ``Sequence``."""
+    rec = _plain(rec)
+    if isinstance(rec, str):
+        return parse_ann_text(
+            rec, name, reverse_lines, label_set, sep=sep, annotated=annotated
+        )
+    if not isinstance(rec, dict):
+        if not isinstance(rec, (list, tuple)):
+            raise AnnotationError(f"{where}: unsupported record {rec!r}")
+        return as_sequence(rec, name or where, reverse_lines, label_set)
+
+    key = "tokens" if text_col == "text" and "tokens" in rec else text_col
+    if key not in rec:
+        raise ValueError(f"{where}: key {text_col!r} not found in {list(rec)}")
+    value = _plain(rec[key])
+    raw = _plain(rec.get(label_col)) if label_col else None
+    has_labels = not _is_missing(raw) and raw != "" and raw != []
+    name = str(rec.get("id", name))
+    if isinstance(value, str):
+        seq = parse_ann_text(
+            value,
+            name,
+            reverse_lines,
+            label_set,
+            sep=sep,
+            annotated=False if has_labels else annotated,
+        )
+    elif isinstance(value, (list, tuple)):
+        value = [_plain(x) for x in value]
+        nested = bool(value) and all(isinstance(x, (list, tuple)) for x in value)
+        lines = [list(ln) for ln in (value if nested else [value]) if ln]
+        if not all(isinstance(t, str) for ln in lines for t in ln):
+            raise AnnotationError(f"{where}: {key!r} must contain only strings")
+        seq = Sequence(lines, None, _make_order(lines, reverse_lines), name=name)
+    else:
+        raise AnnotationError(f"{where}: {key!r} must be a string or a list")
+    if has_labels:
+        seq.labels = _align_labels(
+            seq.lines, _parse_labels(raw, names), where, label_set, allow_unknown=True
+        )
+    seq.meta = {k: v for k, v in rec.items() if k not in (key, label_col)}
+    return seq
+
+
+def load_json(
+    path: PathLike,
+    text_col: str = "text",
+    label_col: Optional[str] = "labels",
+    reverse_lines: bool = False,
+    label_set: Optional[Iterable[str]] = None,
+    sep: str = DEFAULT_SEP,
+    annotated: Optional[bool] = None,
+    group_col: Optional[str] = None,
+) -> List[Sequence]:
+    """Load a JSON file (one record or a list of records) or a JSON Lines file.
+
+    A record is an object with ``tokens`` or ``text`` and optional ``labels``, a
+    list of tokens or ``[token, label]`` pairs, or ``token<sep>LABEL`` text.
+    With ``group_col``, each record is an object that holds one token.
+    """
+    with open(path, encoding="utf-8-sig") as f:
+        if os.fspath(path).lower().endswith(".jsonl"):
+            records = [(n, json.loads(ln)) for n, ln in enumerate(f, 1) if ln.strip()]
+        else:
+            data = json.load(f)
+            records = list(enumerate(data if isinstance(data, list) else [data]))
+    if group_col is not None:
+        return _group_rows(
+            [rec for _, rec in records],
+            os.fspath(path),
+            text_col,
+            label_col,
+            group_col,
+            reverse_lines,
+            label_set,
+        )
+    return [
+        _record_to_sequence(
+            rec,
+            str(k),
+            f"{path}: record {k}",
+            text_col,
+            label_col,
+            reverse_lines,
+            label_set,
+            sep,
+            annotated,
+        )
+        for k, rec in records
+    ]
+
+
+def load_conll(
+    path: PathLike,
+    reverse_lines: bool = False,
+    label_set: Optional[Iterable[str]] = None,
+) -> List[Sequence]:
+    """Load CoNLL data: one token per line, with blank lines between sequences.
+
+    ``.conllu`` files use the FORM and UPOS columns. Other files use the first
+    column as the token and the last as the label; one column means unlabelled.
+    """
+    conllu = os.fspath(path).lower().endswith(".conllu")
+    out: List[Sequence] = []
+    rows: List[Tuple[str, Optional[str]]] = []
+
+    def flush() -> None:
+        if not rows:
+            return
+        name = f"{os.path.basename(path)}:{len(out)}"
+        has_labels = any(lab is not None for _, lab in rows)
+        if has_labels and not conllu and any(lab is None for _, lab in rows):
+            raise AnnotationError(f"{path}: sequence {len(out)}: missing label column")
+        items = list(rows) if has_labels else [tok for tok, _ in rows]
+        out.append(as_sequence(items, name, reverse_lines, label_set))
+        rows.clear()
+
+    with open(path, encoding="utf-8-sig") as f:
+        for n, raw in enumerate(f, 1):
+            line = raw.strip()
+            if not line:
+                flush()
+            elif conllu:
+                if line.startswith("#"):
+                    continue
+                cols = line.split("\t")
+                if len(cols) < 4:
+                    raise AnnotationError(f"{path}:{n}: expected CoNLL-U columns")
+                if cols[0].isdigit():  # skip multiword ranges and empty nodes
+                    rows.append((cols[1], None if cols[3] == "_" else cols[3]))
+            else:
+                cols = line.split()
+                if cols[0] != "-DOCSTART-":
+                    rows.append((cols[0], cols[-1] if len(cols) > 1 else None))
+    flush()
+    return out
+
+
+def load_data(
+    data: Any,
+    y: Any = None,
+    *,
+    sep: str = DEFAULT_SEP,
+    text_col: str = "text",
+    label_col: Optional[str] = "labels",
+    reverse_lines: bool = False,
+    per_line: bool = False,
+    label_set: Optional[Iterable[str]] = None,
+    annotated: Optional[bool] = None,
+    group_col: Optional[str] = None,
+) -> List[Sequence]:
+    """Load sequences from files, directories, tables, or in-memory data.
+
+    ``data`` is one item or an iterable of items. Each item is a path to a file
+    or directory, a table (pandas or polars ``DataFrame``, Hugging Face
+    ``Dataset``), a ``Sequence``, a list of tokens, a list of ``(token, label)``
+    pairs, or a dict with ``tokens`` or ``text`` and optional ``labels``. NumPy
+    arrays and series are read as lists.
+    Strings are always paths. Directories are read in sorted filename order,
+    without subdirectories, and files with other extensions are ignored.
+
+    ``y`` gives the labels separately: ``data`` is then a list of token lists and
+    ``y`` a list of label lists.
+
+    ``text_col`` and ``label_col`` name the table columns and JSON keys. With
+    ``group_col``, each table row or JSON record holds one token, and rows with
+    the same value in that column form a sequence.
+    ``per_line`` returns one sequence per line of text. ``Sequence`` objects are
+    returned unchanged.
+    """
+    _check_sep(sep)
+    allowed = None if label_set is None else tuple(label_set)
+
+    def load_file(path: str) -> List[Sequence]:
+        ext = os.path.splitext(path)[1].lower()
+        if ext in TEXT_EXTENSIONS:
+            return load_ann_file(
+                path,
+                reverse_lines,
+                label_set=allowed,
+                sep=sep,
+                require_labels=False,
+                annotated=annotated,
+            )
+        if ext in (".csv", ".tsv"):
+            return load_csv(
+                path,
+                text_col,
+                label_col,
+                reverse_lines,
+                allowed,
+                sep,
+                delimiter="\t" if ext == ".tsv" else ",",
+                annotated=annotated,
+                group_col=group_col,
+            )
+        if ext in (".json", ".jsonl"):
+            return load_json(
+                path,
+                text_col,
+                label_col,
+                reverse_lines,
+                allowed,
+                sep,
+                annotated,
+                group_col,
+            )
+        if ext in (".conll", ".conllu"):
+            return load_conll(path, reverse_lines, allowed)
+        raise ValueError(
+            f"{path}: unsupported file extension {ext!r}; "
+            f"expected one of {', '.join(SUPPORTED_EXTENSIONS)}"
+        )
+
+    def load_path(path: str) -> List[Sequence]:
+        if not os.path.exists(path):
+            raise FileNotFoundError(
+                f"{path!r} does not exist (strings are read as paths; "
+                "use parse_ann_text for text)"
+            )
+        files = [path]
+        if os.path.isdir(path):
+            files = [
+                os.path.join(path, fn)
+                for fn in sorted(os.listdir(path))
+                if fn.lower().endswith(SUPPORTED_EXTENSIONS)
+            ]
+            if not files:
+                raise ValueError(f"{path}: no supported data files found")
+        found: List[Sequence] = []
+        for file in files:
+            for seq in load_file(file):
+                seq.meta.setdefault("source", file)
+                found.append(seq)
+        return found
+
+    def load_rows(
+        rows: List[Any], where: str, names: Optional[List[str]] = None, first: int = 0
+    ) -> List[Sequence]:
+        if group_col is not None:
+            return _group_rows(
+                rows,
+                where,
+                text_col,
+                label_col,
+                group_col,
+                reverse_lines,
+                allowed,
+                names,
+            )
+        return [
+            _record_to_sequence(
+                row,
+                str(k),
+                f"{where} {k}",
+                text_col,
+                label_col,
+                reverse_lines,
+                allowed,
+                sep,
+                annotated,
+                names,
+            )
+            for k, row in enumerate(rows, first)
+        ]
+
+    if hasattr(data, "toarray") or getattr(
+        getattr(data, "dtype", None), "kind", None
+    ) in ("b", "i", "u", "f", "c"):
+        raise TypeError("numeric matrices are not supported; tokens must be strings")
+    if y is not None:
+        return _pair_sequences(data, y, reverse_lines, allowed)
+
+    single = isinstance(data, (Sequence, str, os.PathLike, dict))
+    if single or _table_kind(data) is not None:
+        items = [data]
+    else:
+        items = list(_plain(data))
+    if group_col is not None and items and all(isinstance(x, dict) for x in items):
+        return load_rows(items, "data")
+
+    out: List[Sequence] = []
+    for k, item in enumerate(items):
+        if isinstance(item, Sequence):
+            out.append(item)
+            continue
+        if isinstance(item, (str, os.PathLike)):
+            seqs = load_path(os.fspath(item))
+        elif _table_kind(item) is not None:
+            rows, names = _table_rows(item, label_col)
+            seqs = load_rows(rows, "row", names)
+        else:
+            seqs = load_rows([item], "item", first=k)
+        for seq in seqs:
+            out.extend(_split_lines(seq, reverse_lines) if per_line else [seq])
     return out
 
 
