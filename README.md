@@ -15,7 +15,7 @@ Traditional NLP models for sequence labelling (**HMM**, **MEMM**, and **Linear-C
 ```text
 src/tn_seq_label/
 ├── __init__.py   # Public package exports
-├── io.py         # Sequence dataclass, data loading (text, CSV/TSV, JSON, CoNLL), label validation
+├── io.py         # Sequence dataclass, data loading (files, tables, in-memory), label validation
 ├── features.py   # Sparse feature extraction (FeatureConfig, FeatureIndex) for CRF
 ├── hmm.py        # HMM and HMMConfig
 ├── memm.py       # MEMM and MEMMConfig
@@ -23,6 +23,7 @@ src/tn_seq_label/
 tests/
 ├── test_io.py    # Parsing, validation, and order restoration tests
 ├── test_load_data.py # Input format, separator, and data source tests
+├── test_tables.py # DataFrame, array, separate label, and one-token-per-row tests
 ├── test_hmm.py   # HMM training, OOV smoothing, and JSON round-trip tests
 ├── test_memm.py  # MEMM training, sparse mode, and joblib round-trip tests
 └── test_crf.py   # Brute-force FB/Viterbi checks, finite-difference gradients, and JSON round-trip tests
@@ -68,7 +69,7 @@ Only load `joblib` files from trusted sources: loading one can execute code.
 
 ## Input Data
 
-`fit` and `predict` of every model accept a file, a directory, a list of files, or in-memory data:
+`fit` and `predict` of every model accept a file, a directory, a list of files, a table, or in-memory data:
 
 ```python
 model = HMM().fit("train.csv")
@@ -77,6 +78,12 @@ model = HMM().fit("data/")
 model = HMM().fit([[("the", "DET"), ("dog", "NOUN")]])
 model = HMM().fit([{"tokens": ["the", "dog"], "labels": ["DET", "NOUN"]}])
 preds = model.predict("test.csv")
+
+# Separate tokens and labels
+X = [["the", "dog", "barks"], ["she", "sleeps"]]
+y = [["DET", "NOUN", "VERB"], ["PRON", "VERB"]]
+model = LinearChainCRF().fit(X, y)
+preds = model.predict(X)
 ```
 
 | Extension | Content |
@@ -89,10 +96,38 @@ preds = model.predict("test.csv")
 
 Strings are read as paths. Use `parse_ann_text` for text. Directories are read without subdirectories.
 
+### Tables and arrays
+
+pandas and polars `DataFrame` and Hugging Face `Dataset` objects are read directly. These libraries are optional.
+
+```python
+import pandas as pd
+
+# One sequence per row
+df = pd.DataFrame({"text": ["the dog barks"], "labels": ["DET NOUN VERB"]})
+model = HMM().fit(df)
+
+# One token per row
+df = pd.DataFrame({
+    "sentence_id": [1, 1, 2, 2],
+    "token": ["the", "dog", "she", "sleeps"],
+    "label": ["DET", "NOUN", "PRON", "VERB"],
+})
+model = HMM().fit(df, group_col="sentence_id", text_col="token", label_col="label")
+```
+
+- Cells may hold text or lists. A `tokens` column is used before `text`.
+- Missing labels are read as unknown. `HMM` requires every token of a labelled sequence to have a label.
+- Integer labels in a `Dataset` are converted to the names it declares. Elsewhere they are converted to text.
+- NumPy arrays and series of strings are read as lists. Numeric matrices and tensors are not supported.
+
+### Options
+
 Options for `fit`, `predict`, and `load_data`:
 
 - `sep`: separator between token and label. Default `"::"`.
 - `text_col`, `label_col`: CSV/TSV column or JSON key names. Defaults `"text"` and `"labels"`.
+- `group_col`: column that identifies the sequence when each row holds one token (tables, CSV/TSV, JSON). A blank value continues the previous sequence.
 - `per_line`: one sequence per line of text. Default `False`.
 - `label_set`: allowed labels. Any label is allowed by default.
 - `annotated`: `False` keeps tokens that contain `sep` unchanged. Detected by default.

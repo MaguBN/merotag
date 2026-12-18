@@ -258,16 +258,18 @@ class LinearChainCRF:
     def fit(
         self,
         data: Any,
+        y: Any = None,
+        *,
         weights: Optional[PySequence[float]] = None,
         sep: str = DEFAULT_SEP,
         **load_options: Any,
     ) -> "LinearChainCRF":
         """Train with L-BFGS-B (merges identical sequences into weighted entries).
 
-        ``data`` and ``load_options`` are passed to ``load_data``. ``weights``
-        has one value per loaded sequence.
+        ``data``, ``y``, and ``load_options`` are passed to ``load_data``.
+        ``weights`` has one value per loaded sequence.
         """
-        seq_list = load_data(data, sep=sep, **load_options)
+        seq_list = load_data(data, y, sep=sep, **load_options)
         if weights is None:
             weights = [1.0] * len(seq_list)
         elif len(weights) != len(seq_list):
@@ -328,7 +330,7 @@ class LinearChainCRF:
         return [self.labels[k] for k in path]
 
     def predict(
-        self, data: Any, sep: str = DEFAULT_SEP, **load_options: Any
+        self, data: Any, *, sep: str = DEFAULT_SEP, **load_options: Any
     ) -> List[List[str]]:
         """Decode label sequences for any input accepted by ``load_data``."""
         seqs = load_data(data, sep=sep, **load_options)

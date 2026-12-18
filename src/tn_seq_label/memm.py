@@ -89,15 +89,20 @@ class MEMM:
         )
 
     def fit(
-        self, data: Any, sep: str = DEFAULT_SEP, **load_options: Any
+        self,
+        data: Any,
+        y: Any = None,
+        *,
+        sep: str = DEFAULT_SEP,
+        **load_options: Any,
     ) -> "MEMM":
         """Train the local maximum-entropy classifier over token/previous-label pairs.
 
-        ``data`` and ``load_options`` are passed to ``load_data``.
+        ``data``, ``y``, and ``load_options`` are passed to ``load_data``.
         """
-        seqs = load_data(data, sep=sep, **load_options)
+        seqs = load_data(data, y, sep=sep, **load_options)
         X: List[Dict[str, str]] = []
-        y: List[str] = []
+        targets: List[str] = []
         for s in seqs:
             if len(s) == 0 or s.y is None:
                 continue
@@ -107,10 +112,10 @@ class MEMM:
                     prev = "START"
                     continue
                 X.append({"obs": obs, "prev_label": prev})
-                y.append(st)
+                targets.append(st)
                 prev = st
 
-        if not y:
+        if not targets:
             raise ValueError("no labelled tokens in training data")
 
         self.model = Pipeline([
@@ -125,8 +130,8 @@ class MEMM:
                 ),
             ),
         ])
-        self.model.fit(X, y)
-        self.labels = sorted(set(y))
+        self.model.fit(X, targets)
+        self.labels = sorted(set(targets))
         self._cache = {}
         return self
 
@@ -172,7 +177,7 @@ class MEMM:
         return [self.labels[idx] for idx in path[::-1]]
 
     def predict(
-        self, data: Any, sep: str = DEFAULT_SEP, **load_options: Any
+        self, data: Any, *, sep: str = DEFAULT_SEP, **load_options: Any
     ) -> List[List[str]]:
         """Decode label sequences for any input accepted by ``load_data``."""
         seqs = load_data(data, sep=sep, **load_options)

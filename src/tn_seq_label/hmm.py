@@ -46,13 +46,18 @@ class HMM:
         return HMMConfig(alpha=self.alpha)
 
     def fit(
-        self, data: Any, sep: str = DEFAULT_SEP, **load_options: Any
+        self,
+        data: Any,
+        y: Any = None,
+        *,
+        sep: str = DEFAULT_SEP,
+        **load_options: Any,
     ) -> "HMM":
         """Estimate log start, transition, and emission parameters from sequences.
 
-        ``data`` and ``load_options`` are passed to ``load_data``.
+        ``data``, ``y``, and ``load_options`` are passed to ``load_data``.
         """
-        seqs = load_data(data, sep=sep, **load_options)
+        seqs = load_data(data, y, sep=sep, **load_options)
         a_smooth = self.alpha
         start: Counter = Counter()
         trans: Dict[str, Counter] = defaultdict(Counter)
@@ -128,7 +133,7 @@ class HMM:
         return [labels[idx] for idx in path[::-1]]
 
     def predict(
-        self, data: Any, sep: str = DEFAULT_SEP, **load_options: Any
+        self, data: Any, *, sep: str = DEFAULT_SEP, **load_options: Any
     ) -> List[List[str]]:
         """Decode label sequences for any input accepted by ``load_data``."""
         seqs = load_data(data, sep=sep, **load_options)
