@@ -10,29 +10,25 @@ from scipy import sparse
 
 from .io import Sequence
 
-_RE_VAR_IDX = re.compile(r"^var\d+_\w+$")
-_RE_VAR = re.compile(r"^var\d*$")
-_RE_FUNC = re.compile(r"^function_name\d+$")
-_RE_CLASS = re.compile(r"^class_name\d+$")
-_RE_NUM = re.compile(r"^-?\d+(\.\d+)?$")
+_RE_NUM = re.compile(r"[-+]?\d+([.,]\d+)*")
 
 
 def token_class(tok: str) -> str:
-    """Return a normalised token shape/class label."""
-    if _RE_VAR_IDX.match(tok):
-        return "VAR_IDX"
-    if _RE_VAR.match(tok):
-        return "VAR"
-    if _RE_FUNC.match(tok):
-        return "FUNC"
-    if _RE_CLASS.match(tok):
-        return "CLASS"
-    if _RE_NUM.match(tok):
+    """Return the general shape of a token.
+
+    ``NUM`` (``42``, ``1,000.5``), ``PUNCT`` (no letters or digits), ``UPPER``
+    (``NATO``), ``TITLE`` (``Lisbon``, ``I``), ``MIXED`` (``iPhone``), or ``WORD``.
+    """
+    if _RE_NUM.fullmatch(tok):
         return "NUM"
-    if tok.isupper():
+    if not any(c.isalnum() for c in tok):
+        return "PUNCT"
+    if len(tok) > 1 and tok.isupper():
         return "UPPER"
-    if tok.startswith("spec_"):
-        return "SPEC"
+    if tok[0].isupper():
+        return "TITLE"
+    if any(c.isupper() for c in tok):
+        return "MIXED"
     return "WORD"
 
 

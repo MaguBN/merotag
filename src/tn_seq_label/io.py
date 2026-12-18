@@ -4,7 +4,6 @@ from __future__ import annotations
 import csv
 import json
 import os
-import warnings
 from dataclasses import dataclass, field
 from typing import (
     Any,
@@ -83,15 +82,9 @@ def check_label(
     label_set: Optional[Iterable[str]],
     where: str,
 ) -> str:
-    """Validate one label (strips legacy trailing '?' with a warning)."""
-    if lab is not None and len(lab) > 1 and lab.endswith("?"):
-        warnings.warn(
-            f"{where}: legacy trailing '?' in label {lab!r} stripped",
-            stacklevel=3,
-        )
-        lab = lab[:-1]
+    """Check that a label is not empty and belongs to ``label_set``, if given."""
     allowed = None if label_set is None else set(label_set)
-    if not lab or "?" in lab or (allowed is not None and lab not in allowed):
+    if not lab or (allowed is not None and lab not in allowed):
         exp = f"one of {sorted(allowed)}" if allowed is not None else "a non-empty label"
         raise AnnotationError(f"{where}: invalid label {lab!r}; expected {exp}")
     return lab
@@ -416,7 +409,7 @@ def load_ann_dir(
 
 def load_csv(
     path: PathLike,
-    code_col: str = "text",
+    text_col: str = "text",
     label_col: Optional[str] = "labels",
     reverse_lines: bool = False,
     label_set: Optional[Iterable[str]] = None,
@@ -435,15 +428,15 @@ def load_csv(
     out: List[Sequence] = []
     with open(path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f, delimiter=delimiter)
-        if reader.fieldnames is not None and code_col not in reader.fieldnames:
+        if reader.fieldnames is not None and text_col not in reader.fieldnames:
             raise ValueError(
-                f"{path}: column {code_col!r} not found in {list(reader.fieldnames)}"
+                f"{path}: column {text_col!r} not found in {list(reader.fieldnames)}"
             )
         if group_col is not None:
             return _group_rows(
                 reader,
                 os.fspath(path),
-                code_col,
+                text_col,
                 label_col,
                 group_col,
                 reverse_lines,
@@ -452,7 +445,7 @@ def load_csv(
         for k, row in enumerate(reader):
             raw = (row.get(label_col) or "").strip() if label_col else ""
             seq = parse_ann_text(
-                row.get(code_col) or "",
+                row.get(text_col) or "",
                 name=str(row.get("id", k)),
                 reverse_lines=reverse_lines,
                 label_set=label_set,
@@ -466,7 +459,7 @@ def load_csv(
             seq.meta = {
                 key: val
                 for key, val in row.items()
-                if key not in (code_col, label_col)
+                if key not in (text_col, label_col)
             }
             out.append(seq)
     return out

@@ -53,13 +53,10 @@ def test_invalid_label_error_message():
         parse_ann_text("the::DET\ndog::bad", name="f.ann", label_set=POS_LABELS)
 
 
-def test_legacy_trailing_question_mark_stripped_with_warning():
-    with pytest.warns(UserWarning, match="legacy trailing"):
-        s = parse_ann_text(
-            "the::DET? dog::NOUN\nit::PRON runs::VERB?",
-            label_set=POS_LABELS,
-        )
-    assert s.y == ["DET", "NOUN", "PRON", "VERB"]
+def test_labels_with_question_mark_are_kept():
+    s = parse_ann_text("the::DET? dog::? ?::PUNCT")
+    assert s.tokens == ["the", "dog", "?"]
+    assert s.y == ["DET?", "?", "PUNCT"]
 
 
 def test_ann_file_and_dir_loaders(tmp_path):
@@ -92,7 +89,7 @@ def test_csv_loader(tmp_path):
         '2,"a cat",\n',
         encoding="utf-8",
     )
-    seqs = load_csv(str(p), code_col="sentence", label_set=POS_LABELS)
+    seqs = load_csv(str(p), text_col="sentence", label_set=POS_LABELS)
     assert seqs[0].tokens == ["the", "dog", "it", "runs"]
     assert seqs[0].y == ["DET", "NOUN", "PRON", "VERB"]
     assert seqs[1].labels is None
@@ -100,4 +97,4 @@ def test_csv_loader(tmp_path):
     bad = tmp_path / "bad.csv"
     bad.write_text('id,sentence,labels\n1,"the dog","DET ?"\n', encoding="utf-8")
     with pytest.raises(AnnotationError):
-        load_csv(str(bad), code_col="sentence", label_set=POS_LABELS)
+        load_csv(str(bad), text_col="sentence", label_set=POS_LABELS)

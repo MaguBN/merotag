@@ -175,12 +175,19 @@ def test_save_load_round_trip(tmp_path):
         assert all(np.isclose(x[k], y[k]) for x, y in zip(a, b) for k in x)
 
 
-def test_token_class():
-    assert token_class("var3") == "VAR"
-    assert token_class("var") == "VAR"
-    assert token_class("var3_1") == "VAR_IDX"
-    assert token_class("function_name2") == "FUNC"
-    assert token_class("4096") == "NUM"
+@pytest.mark.parametrize(
+    "expected,tokens",
+    [
+        ("NUM", ["4096", "-3.5", "1,000.5"]),
+        ("PUNCT", [".", "...", "(", "€"]),
+        ("UPPER", ["NATO", "U.S.", "COVID-19"]),
+        ("TITLE", ["Lisbon", "I", "Évora", "McDonald"]),
+        ("MIXED", ["iPhone", "eBay"]),
+        ("WORD", ["dog", "var1", "spec_x", "3rd", "água"]),
+    ],
+)
+def test_token_class(expected, tokens):
+    assert [token_class(t) for t in tokens] == [expected] * len(tokens)
 
 
 def test_word_tracking_and_line_flow_on_text():
