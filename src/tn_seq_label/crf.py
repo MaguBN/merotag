@@ -232,10 +232,12 @@ class LinearChainCRF:
             else np.asarray(weights, dtype=float)
         )
         nll = 0.0
-        by_len: Dict[int, List[int]] = {}
+        groups: Dict[Tuple[int, bool], List[int]] = {}
         for n, m in enumerate(masks):
-            by_len.setdefault(len(m), []).append(n)
-        for n_steps, ids in by_len.items():
+            # Every row allows at least one label, so this means exactly one
+            fully_labelled = np.count_nonzero(m) == len(m)
+            groups.setdefault((len(m), fully_labelled), []).append(n)
+        for (n_steps, fully_labelled), ids in groups.items():
             rows = np.concatenate(
                 [np.arange(offsets[n], offsets[n] + n_steps) for n in ids]
             )
@@ -243,11 +245,21 @@ class LinearChainCRF:
             mk = np.stack([masks[n] for n in ids])
             w = w_all[ids]
             log_z, node, edge = forward_backward_batch(em, U, s, e)
-            log_zc, cnode, cedge = forward_backward_batch(em, U, s, e, mk)
+            gU += np.tensordot(w, edge, axes=1)
+            if fully_labelled:
+                # A single path is allowed: use its score and counts directly
+                y = mk.argmax(axis=2)
+                cnode = mk
+                log_zc = s[y[:, 0]] + e[y[:, -1]]
+                log_zc += np.take_along_axis(em, y[:, :, None], axis=2).sum(axis=(1, 2))
+                log_zc += U[y[:, :-1], y[:, 1:]].sum(axis=1)
+                np.subtract.at(gU, (y[:, :-1], y[:, 1:]), w[:, None])
+            else:
+                log_zc, cnode, cedge = forward_backward_batch(em, U, s, e, mk)
+                gU -= np.tensordot(w, cedge, axes=1)
             nll += float(w @ (log_z - log_zc))
             dn = (node - cnode) * w[:, None, None]
             gE[rows] += dn.reshape(len(rows), -1)
-            gU += np.tensordot(w, edge - cedge, axes=1)
             gs += dn[:, 0].sum(axis=0)
             ge += dn[:, -1].sum(axis=0)
         gW = np.asarray(X.T @ gE)

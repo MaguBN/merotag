@@ -18,6 +18,7 @@ from tn_seq_label import (
     token_class,
     viterbi,
 )
+from tn_seq_label import crf as crf_module
 
 RNG = np.random.default_rng(0)
 
@@ -130,6 +131,41 @@ def test_gradient_vs_finite_differences(with_unknown):
             - model._objective(theta - d, X, offsets, masks)[0]
         ) / (2 * eps)
     assert np.allclose(grad, num, rtol=1e-5, atol=1e-6), np.abs(grad - num).max()
+
+
+def test_fully_labelled_objective_matches_constrained_forward_backward(monkeypatch):
+    seqs = _toy_sequences() + [parse_ann_text("it::PRON"), parse_ann_text("a::DET")]
+    model = LinearChainCRF(c2=0.0, features=FeatureConfig(identity_only=True))
+    X, offsets, masks = _prepared(model, seqs)
+    weights = np.arange(1.0, len(seqs) + 1)
+    n = sum(int(np.prod(shape)) for shape in model._shapes())
+    theta = np.random.default_rng(2).normal(size=n)
+
+    W, U, s, e = model._unpack(theta)
+    E = X @ W
+    expected, gE, gU = 0.0, np.zeros_like(E), np.zeros_like(U)
+    for k, (mask, w) in enumerate(zip(masks, weights)):
+        rows = slice(offsets[k], offsets[k + 1])
+        log_z, node, edge = forward_backward(E[rows], U, s, e)
+        log_zc, cnode, cedge = forward_backward(E[rows], U, s, e, mask)
+        expected += w * (log_z - log_zc)
+        gE[rows] = w * (node - cnode)
+        gU += w * (edge - cedge)
+    gs, ge = gE[offsets[:-1]].sum(axis=0), gE[offsets[1:] - 1].sum(axis=0)
+    expected_grad = model._pack(X.T @ gE, gU, gs, ge)
+
+    calls = []
+    original = crf_module.forward_backward_batch
+
+    def counted(emis, trans, start, end, mask=None):
+        calls.append(mask)
+        return original(emis, trans, start, end, mask)
+
+    monkeypatch.setattr(crf_module, "forward_backward_batch", counted)
+    value, grad = model._objective(theta, X, offsets, masks, weights)
+    assert np.isclose(value, expected, rtol=1e-12)
+    assert np.allclose(grad, expected_grad, rtol=0, atol=1e-10)
+    assert calls and all(mask is None for mask in calls)
 
 
 def test_none_labels_marginalised_in_training():
