@@ -29,7 +29,9 @@ def resolve_backend(backend: str = "auto") -> str:
 
 
 def _double(x: np.ndarray) -> np.ndarray:
-    return np.ascontiguousarray(x, dtype=np.float64)
+    """Return ``x`` as the contiguous and aligned float64 array that C needs."""
+    x = np.ascontiguousarray(x, dtype=np.float64)
+    return x if x.flags.aligned else x.copy()
 
 
 def _lse(x: np.ndarray, axis: int) -> np.ndarray:
@@ -53,6 +55,8 @@ def forward_backward_batch(
 
     emis: (N, T, L), trans: (L, L), start/end: (L,), optional mask: (N, T, L) bool.
     Returns ``(logZ (N,), node marginals (N, T, L), summed edge marginals (N, L, L))``.
+    If no label sequence is possible, logZ is ``-inf`` and the marginals are NaN.
+    Arrays must not be changed by other threads during the call.
     """
     if resolve_backend(backend) == "python":
         return _forward_backward_python(emis, trans, start, end, mask)
@@ -64,7 +68,7 @@ def forward_backward_batch(
     if mask is not None:
         mask = np.ascontiguousarray(mask, dtype=bool)
     _ckernels.forward_backward(
-        emis, _double(trans), _double(start), _double(end), mask, log_z, node, edge
+        emis, _double(trans), _double(start), _double(end), log_z, node, edge, mask
     )
     return log_z, node, edge
 
@@ -119,10 +123,15 @@ def forward_backward(
 
 
 def _normalise(scores: np.ndarray, log_floor: float) -> np.ndarray:
-    """Turn scores into log-probabilities over the last axis, with a lower limit."""
-    scores = scores - scores.max(axis=-1, keepdims=True)
-    scores -= np.log(np.exp(scores).sum(axis=-1, keepdims=True))
-    return np.maximum(scores, log_floor)
+    """Turn scores into log-probabilities over the last axis, with a lower limit.
+
+    Scores that are all ``-inf`` become ``log_floor``.
+    """
+    top = scores.max(axis=-1, keepdims=True)
+    possible = top > -np.inf
+    scores = scores - np.where(possible, top, 0.0)
+    total = np.exp(scores).sum(axis=-1, keepdims=True)
+    return np.maximum(scores - np.log(np.where(possible, total, 1.0)), log_floor)
 
 
 def viterbi(
@@ -136,7 +145,10 @@ def viterbi(
     """Return the highest-scoring label index sequence and its score.
 
     With ``log_floor``, the scores of each step are normalised over the next
-    label and limited to at least ``log_floor``, as in a MEMM.
+    label and then limited to at least ``log_floor`` (at most 0), as in a MEMM.
+    Scores may be ``-inf`` but not NaN or ``inf``. Each step takes the lowest
+    label index in a tie. If no label sequence is possible, the score is ``-inf``
+    and the sequence has no meaning.
     """
     if resolve_backend(backend) == "python":
         return _viterbi_python(emis, trans, start, end, log_floor)
@@ -146,6 +158,10 @@ def viterbi(
 
 
 def _viterbi_python(emis, trans, start, end, log_floor):
+    if log_floor is not None and not log_floor <= 0:
+        raise ValueError("log_floor must be at most 0")
+    if not all((np.asarray(x) < np.inf).all() for x in (emis, trans, start, end)):
+        raise ValueError("scores must not be NaN or +inf")
     n_steps, n_labels = emis.shape
     delta = start + emis[0]
     if log_floor is not None:

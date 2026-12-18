@@ -1,29 +1,51 @@
 /* Python interface of the kernels: tn_seq_label._ckernels.
 
    Arrays are read and written through the buffer protocol, so NumPy is not
-   needed to compile. */
+   needed to compile. This file checks the shape, type, alignment, and overlap of
+   the arrays, as kernels.h requires. The kernels run without the GIL: the buffers
+   keep the memory alive, but other threads must not write to the arrays. */
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
 #include "kernels.h"
 
-/* Get a C-contiguous array with the given item type ('d' or '?') and shape.
-   A negative size accepts any size and is replaced by the actual one. */
-static int get_array(PyObject *object, Py_buffer *view, const char *name,
-                     char type, int writable, int ndim, Py_ssize_t *shape)
+/* Shapes are written with these letters: sequences, steps, and labels. */
+static const char DIMENSIONS[] = "NTL";
+
+typedef struct {
+    const char *name;
+    char type; /* 'd' (double) or '?' (bool) */
+    int writable;
+    const char *shape;
+} Array;
+
+/* Get a contiguous and aligned array. A negative size in sizes accepts any value
+   and is replaced by the actual one. */
+static int get_array(PyObject *object, const Array *array, Py_ssize_t *sizes,
+                     Py_buffer *view)
 {
-    const int flags = PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (writable ? PyBUF_WRITABLE : 0);
+    const int flags =
+        PyBUF_C_CONTIGUOUS | PyBUF_FORMAT | (array->writable ? PyBUF_WRITABLE : 0);
     if (PyObject_GetBuffer(object, view, flags) < 0)
         return -1;
-    int valid = view->ndim == ndim && view->format
-                && view->format[0] == type && view->format[1] == '\0';
+    const size_t itemsize = array->type == 'd' ? sizeof(double) : 1;
+    const int ndim = (int)strlen(array->shape);
+    int valid = view->ndim == ndim && view->format && view->format[0] == array->type
+                && view->format[1] == '\0' && view->itemsize == (Py_ssize_t)itemsize
+                && (uintptr_t)view->buf % itemsize == 0;
     for (int k = 0; valid && k < ndim; k++) {
-        if (shape[k] < 0)
-            shape[k] = view->shape[k];
-        valid = view->shape[k] == shape[k];
+        Py_ssize_t *size = &sizes[strchr(DIMENSIONS, array->shape[k]) - DIMENSIONS];
+        if (*size < 0)
+            *size = view->shape[k];
+        valid = view->shape[k] == *size;
     }
     if (!valid) {
-        PyErr_Format(PyExc_ValueError, "%s has a wrong shape or type", name);
+        PyErr_Format(PyExc_ValueError, "%s has a wrong shape, type or alignment",
+                     array->name);
         PyBuffer_Release(view);
         return -1;
     }
@@ -36,65 +58,70 @@ static void release(Py_buffer *views, int count)
         PyBuffer_Release(&views[k]);
 }
 
+static int overlap(const Py_buffer *a, const Py_buffer *b)
+{
+    const uintptr_t x = (uintptr_t)a->buf, y = (uintptr_t)b->buf;
+    return a->len > 0 && b->len > 0 && x < y + (size_t)b->len && y < x + (size_t)a->len;
+}
+
+/* Get count arrays and check them together. On error no view is kept. */
+static int get_arrays(PyObject **objects, const Array *arrays, int count,
+                      Py_ssize_t *sizes, Py_buffer *views)
+{
+    for (int k = 0; k < count; k++) {
+        if (get_array(objects[k], &arrays[k], sizes, &views[k]) < 0) {
+            release(views, k);
+            return -1;
+        }
+    }
+    for (int k = 0; k < count; k++) {
+        for (int m = 0; arrays[k].writable && m < count; m++) {
+            if (m != k && overlap(&views[k], &views[m])) {
+                PyErr_Format(PyExc_ValueError, "%s overlaps %s", arrays[k].name,
+                             arrays[m].name);
+                release(views, count);
+                return -1;
+            }
+        }
+    }
+    if (sizes[1] == 0 || sizes[2] == 0) {
+        PyErr_SetString(PyExc_ValueError, "emis needs at least one step and one label");
+        release(views, count);
+        return -1;
+    }
+    return 0;
+}
+
 PyDoc_STRVAR(forward_backward_doc,
-"forward_backward(emis, trans, start, end, mask, log_z, node, edge)\n--\n\n"
+"forward_backward(emis, trans, start, end, log_z, node, edge, mask)\n--\n\n"
 "Write log_z, node, and edge. Arrays are float64; mask is bool or None.");
 
 static PyObject *forward_backward(PyObject *self, PyObject *args)
 {
-    PyObject *emis, *trans, *start, *end, *mask, *log_z, *node, *edge;
-    if (!PyArg_ParseTuple(args, "OOOOOOOO:forward_backward", &emis, &trans, &start,
-                          &end, &mask, &log_z, &node, &edge))
+    static const Array arrays[8] = {
+        {"emis", 'd', 0, "NTL"}, {"trans", 'd', 0, "LL"}, {"start", 'd', 0, "L"},
+        {"end", 'd', 0, "L"},    {"log_z", 'd', 1, "N"},  {"node", 'd', 1, "NTL"},
+        {"edge", 'd', 1, "NLL"}, {"mask", '?', 0, "NTL"},
+    };
+    PyObject *o[8];
+    if (!PyArg_ParseTuple(args, "OOOOOOOO:forward_backward", &o[0], &o[1], &o[2], &o[3],
+                          &o[4], &o[5], &o[6], &o[7]))
+        return NULL;
+    const int count = o[7] == Py_None ? 7 : 8;
+    Py_ssize_t sizes[3] = {-1, -1, -1};
+    Py_buffer v[8];
+    if (get_arrays(o, arrays, count, sizes, v) < 0)
         return NULL;
 
-    Py_buffer v[8];
-    int count = 0, status = -1;
-    Py_ssize_t steps[3] = {-1, -1, -1};
-    if (get_array(emis, &v[count], "emis", 'd', 0, 3, steps) < 0)
-        goto done;
-    count++;
-    const Py_ssize_t N = steps[0], T = steps[1], L = steps[2];
-    if (T == 0 || L == 0) {
-        PyErr_SetString(PyExc_ValueError, "emis needs at least one step and one label");
-        goto done;
-    }
-    Py_ssize_t batch[1] = {N}, label[1] = {L}, pairs[2] = {L, L}, edges[3] = {N, L, L};
-    if (get_array(trans, &v[count], "trans", 'd', 0, 2, pairs) < 0)
-        goto done;
-    count++;
-    if (get_array(start, &v[count], "start", 'd', 0, 1, label) < 0)
-        goto done;
-    count++;
-    if (get_array(end, &v[count], "end", 'd', 0, 1, label) < 0)
-        goto done;
-    count++;
-    if (get_array(log_z, &v[count], "log_z", 'd', 1, 1, batch) < 0)
-        goto done;
-    count++;
-    if (get_array(node, &v[count], "node", 'd', 1, 3, steps) < 0)
-        goto done;
-    count++;
-    if (get_array(edge, &v[count], "edge", 'd', 1, 3, edges) < 0)
-        goto done;
-    count++;
-    const unsigned char *allowed = NULL;
-    if (mask != Py_None) {
-        if (get_array(mask, &v[count], "mask", '?', 0, 3, steps) < 0)
-            goto done;
-        allowed = v[count].buf;
-        count++;
-    }
-
+    int status;
     Py_BEGIN_ALLOW_THREADS
-    status = tn_forward_backward(v[0].buf, v[1].buf, v[2].buf, v[3].buf, allowed, N, T,
-                                 L, v[4].buf, v[5].buf, v[6].buf);
+    status = tn_forward_backward(v[0].buf, v[1].buf, v[2].buf, v[3].buf,
+                                 count == 8 ? v[7].buf : NULL, sizes[0], sizes[1],
+                                 sizes[2], v[4].buf, v[5].buf, v[6].buf);
     Py_END_ALLOW_THREADS
-    if (status < 0)
-        PyErr_NoMemory();
-done:
     release(v, count);
     if (status < 0)
-        return NULL;
+        return PyErr_NoMemory();
     Py_RETURN_NONE;
 }
 
@@ -104,48 +131,50 @@ PyDoc_STRVAR(viterbi_doc,
 
 static PyObject *viterbi(PyObject *self, PyObject *args)
 {
-    PyObject *emis, *trans, *start, *end, *log_floor, *labels = NULL, *result = NULL;
-    if (!PyArg_ParseTuple(args, "OOOOO:viterbi", &emis, &trans, &start, &end, &log_floor))
+    static const Array arrays[4] = {
+        {"emis", 'd', 0, "TL"}, {"trans", 'd', 0, "LL"},
+        {"start", 'd', 0, "L"}, {"end", 'd', 0, "L"},
+    };
+    PyObject *o[4], *log_floor, *labels = NULL, *result = NULL;
+    if (!PyArg_ParseTuple(args, "OOOOO:viterbi", &o[0], &o[1], &o[2], &o[3], &log_floor))
         return NULL;
     double floor = 0.0, score = 0.0;
     if (log_floor != Py_None) {
         floor = PyFloat_AsDouble(log_floor);
         if (floor == -1.0 && PyErr_Occurred())
             return NULL;
+        if (!(floor <= 0.0)) {
+            PyErr_SetString(PyExc_ValueError, "log_floor must be at most 0");
+            return NULL;
+        }
     }
-
+    Py_ssize_t sizes[3] = {-1, -1, -1};
     Py_buffer v[4];
-    int count = 0, status;
-    ptrdiff_t *path = NULL;
-    Py_ssize_t steps[2] = {-1, -1};
-    if (get_array(emis, &v[count], "emis", 'd', 0, 2, steps) < 0)
-        goto done;
-    count++;
-    const Py_ssize_t T = steps[0], L = steps[1];
-    if (T == 0 || L == 0) {
-        PyErr_SetString(PyExc_ValueError, "emis needs at least one step and one label");
-        goto done;
-    }
-    Py_ssize_t label[1] = {L}, pairs[2] = {L, L};
-    if (get_array(trans, &v[count], "trans", 'd', 0, 2, pairs) < 0)
-        goto done;
-    count++;
-    if (get_array(start, &v[count], "start", 'd', 0, 1, label) < 0)
-        goto done;
-    count++;
-    if (get_array(end, &v[count], "end", 'd', 0, 1, label) < 0)
-        goto done;
-    count++;
-    path = PyMem_New(ptrdiff_t, T);
+    if (get_arrays(o, arrays, 4, sizes, v) < 0)
+        return NULL;
+
+    const Py_ssize_t T = sizes[1], L = sizes[2];
+    ptrdiff_t *path = PyMem_New(ptrdiff_t, T);
     if (!path) {
         PyErr_NoMemory();
         goto done;
     }
-
+    int valid = 1, status = 0;
     Py_BEGIN_ALLOW_THREADS
-    status = tn_viterbi(v[0].buf, v[1].buf, v[2].buf, v[3].buf,
-                        log_floor == Py_None ? NULL : &floor, T, L, path, &score);
+    for (int a = 0; a < 4; a++) {
+        const double *x = v[a].buf;
+        const Py_ssize_t n = v[a].len / v[a].itemsize;
+        for (Py_ssize_t k = 0; k < n; k++)
+            valid &= x[k] < INFINITY; /* false for NaN */
+    }
+    if (valid)
+        status = tn_viterbi(v[0].buf, v[1].buf, v[2].buf, v[3].buf,
+                            log_floor == Py_None ? NULL : &floor, T, L, path, &score);
     Py_END_ALLOW_THREADS
+    if (!valid) {
+        PyErr_SetString(PyExc_ValueError, "scores must not be NaN or +inf");
+        goto done;
+    }
     if (status < 0) {
         PyErr_NoMemory();
         goto done;
@@ -163,7 +192,7 @@ static PyObject *viterbi(PyObject *self, PyObject *args)
 done:
     Py_XDECREF(labels);
     PyMem_Free(path);
-    release(v, count);
+    release(v, 4);
     return result;
 }
 
@@ -175,6 +204,7 @@ static PyMethodDef methods[] = {
 
 static PyModuleDef_Slot slots[] = {
 #ifdef Py_mod_gil
+    /* No global or module state, and every call has its own memory */
     {Py_mod_gil, Py_MOD_GIL_NOT_USED},
 #endif
     {0, NULL},

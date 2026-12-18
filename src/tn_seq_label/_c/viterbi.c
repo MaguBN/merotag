@@ -11,6 +11,11 @@ static void normalise(double *x, ptrdiff_t n, double floor)
     for (ptrdiff_t k = 1; k < n; k++)
         if (x[k] > max)
             max = x[k];
+    if (max == -INFINITY) { /* no possible label */
+        for (ptrdiff_t k = 0; k < n; k++)
+            x[k] = floor;
+        return;
+    }
     for (ptrdiff_t k = 0; k < n; k++) {
         x[k] -= max;
         sum += exp(x[k]);
@@ -28,14 +33,18 @@ int tn_viterbi(const double *emis, const double *trans, const double *start,
                ptrdiff_t n_labels, ptrdiff_t *path, double *score)
 {
     const ptrdiff_t T = n_steps, L = n_labels;
-    double *memory = calloc(3 * (size_t)L, sizeof(double));
+    /* These sizes do not exceed those of trans and emis, so they cannot overflow,
+       except for the first with one or two labels, which is small. calloc only
+       avoids a false warning about uninitialised memory */
+    double *memory = calloc((log_floor ? 3 : 2) * (size_t)L, sizeof(double));
     ptrdiff_t *back = malloc((size_t)T * (size_t)L * sizeof(ptrdiff_t));
     if (!memory || !back) {
         free(memory);
         free(back);
         return -1;
     }
-    double *delta = memory, *best = memory + L, *row = memory + 2 * L;
+    double *delta = memory, *best = memory + L;
+    double *row = log_floor ? memory + 2 * L : NULL;
 
     for (ptrdiff_t k = 0; k < L; k++)
         delta[k] = start[k] + emis[k];
@@ -66,17 +75,20 @@ int tn_viterbi(const double *emis, const double *trans, const double *start,
     }
 
     ptrdiff_t k = 0;
-    for (ptrdiff_t j = 0; j < L; j++) {
-        delta[j] += end[j];
-        if (delta[j] > delta[k])
+    double top = delta[0] + end[0];
+    for (ptrdiff_t j = 1; j < L; j++) {
+        const double value = delta[j] + end[j];
+        if (value > top) {
+            top = value;
             k = j;
+        }
     }
-    *score = delta[k];
-    for (ptrdiff_t t = T - 1; t >= 0; t--) {
+    *score = top;
+    for (ptrdiff_t t = T - 1; t > 0; t--) {
         path[t] = k;
-        if (t > 0)
-            k = back[t * L + k];
+        k = back[t * L + k];
     }
+    path[0] = k;
     free(memory);
     free(back);
     return 0;
