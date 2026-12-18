@@ -257,6 +257,14 @@ def test_weights_must_match_number_of_sequences():
         LinearChainCRF().fit(seqs, weights=[1.0, 2.0])
 
 
+def test_cross_line_features_need_several_lines():
+    names = ("first_line", "last_line", "prevline0", "nextline0", "lineidx", "rlineidx")
+    single = sequence_features(Sequence([["the", "dog"]]))
+    assert not any(f.startswith(names) for pos in single for f in pos)
+    several = sequence_features(Sequence([["the", "dog"], ["it", "runs"]]))
+    assert all(sum(f.startswith(names) for f in pos) >= 4 for pos in several)
+
+
 def test_optional_features_are_off_by_default():
     s = Sequence([["the", "dog"], ["the", "cat"]])
     optional = ("word_", "role", "body_", "head_", "hist")

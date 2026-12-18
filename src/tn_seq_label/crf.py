@@ -405,8 +405,7 @@ class LinearChainCRF:
         """Load a saved CRF JSON file."""
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
-        hyper = {k: v for k, v in d["hyper"].items() if k != "unknown"}
-        m = cls(features=FeatureConfig.from_dict(d["features"]), **hyper)
+        m = cls(features=FeatureConfig.from_dict(d["features"]), **d["hyper"])
         m.labels = list(d["labels"])
         m.index.attr2id = {a: k for k, a in enumerate(d["attributes"])}
         m.W = np.array(d["W"], dtype=float).reshape(len(d["attributes"]), len(m.labels))

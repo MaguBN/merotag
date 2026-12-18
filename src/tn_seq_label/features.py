@@ -198,8 +198,8 @@ def sequence_features(
             f.extend("inline=" + t for t in sorted(set(ln)))
             f.append("line0|w=" + ln[0] + "|" + tok)
 
-        # 4. Cross-line context
-        if cfg.cross_line:
+        # 4. Cross-line context (constant in single-line sequences)
+        if cfg.cross_line and n_lines > 1:
             if i == 0:
                 f.append("first_line")
             if i == n_lines - 1:
