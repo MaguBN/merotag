@@ -2,17 +2,20 @@
 from __future__ import annotations
 
 import inspect
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 from scipy import sparse
+from scipy.optimize import minimize
 from sklearn.linear_model import LogisticRegression
 
-from .features import FeatureConfig, FeatureIndex, sequence_features
+from .features import FeatureConfig, FeatureIndex, resize, sequence_features
 from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
+from .persistence import load_state, save_state, state_to_json
+
+_FORMAT = "tn-seq-label-memm/1"
 
 # Solvers that train one multinomial model for all labels
 _SOLVERS = ("lbfgs", "newton-cg", "sag", "saga")
@@ -129,36 +132,10 @@ class MEMM:
         with an unknown label are skipped. A token that follows one is trained
         without a previous label.
         """
-        seqs = load_data(data, y, sep=sep, **load_options)
-        seqs = [s for s in seqs if any(lab is not None for lab in s.y or [])]
-        if not seqs:
-            raise ValueError("no labelled tokens in training data")
-
+        seqs = self._labelled(load_data(data, y, sep=sep, **load_options))
         labels = sorted({lab for s in seqs for lab in s.y if lab is not None})
-        lab2id = {lab: k for k, lab in enumerate(labels)}
-        start = len(labels)
-        feats: List[List[str]] = []
-        targets: List[int] = []
-        prev_rows: List[int] = []
-        prev_cols: List[int] = []
-        for s in seqs:
-            prev: Optional[int] = start
-            for attrs, lab in zip(sequence_features(s, self.cfg), s.y):
-                if lab is None:
-                    prev = None
-                    continue
-                if prev is not None:
-                    prev_rows.append(len(targets))
-                    prev_cols.append(prev)
-                feats.append(attrs)
-                prev = lab2id[lab]
-                targets.append(prev)
-
+        feats, previous, targets = self._examples(seqs, labels)
         index = FeatureIndex(self.min_count).fit([feats])
-        previous = sparse.csr_matrix(
-            (np.ones(len(prev_rows)), (prev_rows, prev_cols)),
-            shape=(len(targets), start + 1),
-        )
         X = sparse.hstack([index.transform(feats), previous]).tocsr()
         classifier = LogisticRegression(
             **_regularisation(self.C),
@@ -178,6 +155,105 @@ class MEMM:
         self.P = coef[:, len(index) :].T.copy()
         self.b = np.array(intercept, dtype=float)
         return self
+
+    def update(
+        self,
+        data: Any,
+        y: Any = None,
+        *,
+        sep: str = DEFAULT_SEP,
+        **load_options: Any,
+    ) -> "MEMM":
+        """Continue training the fitted model on new data, with L-BFGS-B.
+
+        The L2 penalty applies to the change from the current parameters, so a
+        smaller ``C`` keeps the model closer to them. New labels and attributes
+        are added. Parameters are the same as for ``fit``.
+        """
+        if self.W is None or self.P is None or self.b is None:
+            raise RuntimeError("model must be fitted before it is updated")
+        seqs = self._labelled(load_data(data, y, sep=sep, **load_options))
+        n_old = len(self.labels)
+        found = sorted({lab for s in seqs for lab in s.y if lab is not None})
+        labels = self.labels + [lab for lab in found if lab not in self.labels]
+        feats, previous, targets = self._examples(seqs, labels)
+        self.index.extend([feats])
+        X = sparse.hstack([self.index.transform(feats), previous]).tocsr()
+
+        n_attrs, n_labels = len(self.index), len(labels)
+        P = resize(self.P[:n_old], (n_labels + 1, n_labels))
+        P[n_labels, :n_old] = self.P[n_old]  # the start of sequence stays last
+        center = np.vstack([resize(self.W, (n_attrs, n_labels)), P])
+        center = np.vstack([center, resize(self.b, (n_labels,))]).ravel()
+        result = minimize(
+            self._objective,
+            center,
+            args=(X, np.array(targets), center, n_labels),
+            jac=True,
+            method="L-BFGS-B",
+            options={"maxiter": self.max_iter},
+        )
+        coef = result.x.reshape(-1, n_labels)
+        self.labels = labels
+        self.W = coef[:n_attrs].copy()
+        self.P = coef[n_attrs:-1].copy()
+        self.b = coef[-1].copy()
+        return self
+
+    @staticmethod
+    def _labelled(seqs: List[Sequence]) -> List[Sequence]:
+        seqs = [s for s in seqs if any(lab is not None for lab in s.y or [])]
+        if not seqs:
+            raise ValueError("no labelled tokens in training data")
+        return seqs
+
+    def _examples(
+        self, seqs: List[Sequence], labels: List[str]
+    ) -> Tuple[List[List[str]], sparse.csr_matrix, List[int]]:
+        """Return token features, one-hot previous labels, and target labels."""
+        lab2id = {lab: k for k, lab in enumerate(labels)}
+        start = len(labels)
+        feats: List[List[str]] = []
+        targets: List[int] = []
+        prev_rows: List[int] = []
+        prev_cols: List[int] = []
+        for s in seqs:
+            prev: Optional[int] = start
+            for attrs, lab in zip(sequence_features(s, self.cfg), s.y):
+                if lab is None:
+                    prev = None
+                    continue
+                if prev is not None:
+                    prev_rows.append(len(targets))
+                    prev_cols.append(prev)
+                feats.append(attrs)
+                prev = lab2id[lab]
+                targets.append(prev)
+        previous = sparse.csr_matrix(
+            (np.ones(len(prev_rows)), (prev_rows, prev_cols)),
+            shape=(len(targets), start + 1),
+        )
+        return feats, previous, targets
+
+    def _objective(self, theta, X, targets, center, n_labels):
+        """Weighted NLL + L2 penalty on the distance from ``center``, and gradient."""
+        coef = theta.reshape(-1, n_labels)
+        scores = np.asarray(X @ coef[:-1]) + coef[-1]
+        scores -= scores.max(axis=1, keepdims=True)
+        scores -= np.log(np.exp(scores).sum(axis=1, keepdims=True))
+        rows = np.arange(len(targets))
+        weights = np.ones(len(targets))
+        if self.class_weight == "balanced":
+            counts = np.bincount(targets, minlength=n_labels)
+            weights = len(targets) / (np.count_nonzero(counts) * counts[targets])
+        error = np.exp(scores)
+        error[rows, targets] -= 1.0
+        error *= weights[:, None]
+        shift = theta - center
+        value = -float(weights @ scores[rows, targets])
+        value += 0.5 / self.C * float(shift @ shift)
+        grad = np.vstack([np.asarray(X.T @ error), error.sum(axis=0)]).ravel()
+        return value, grad + shift / self.C
 
     def _log_probs(self, scores: np.ndarray) -> np.ndarray:
         """Normalise scores over the last axis and apply the probability floor."""
@@ -218,35 +294,37 @@ class MEMM:
         seqs = load_data(data, sep=sep, **load_options)
         return [self.predict_one(s) for s in seqs]
 
-    def to_dict(self) -> Dict:
-        """Serialise model parameters and hyperparameters to a JSON-safe dict."""
+    def _state(self) -> Dict[str, Any]:
+        """Return the parameters: attributes W, previous labels P, and intercept b."""
         if self.W is None or self.P is None or self.b is None:
             raise RuntimeError("model must be fitted before serialisation")
         return {
-            "format": "tn-seq-label-memm/1",
+            "format": _FORMAT,
             "labels": self.labels,
             "attributes": sorted(self.index.attr2id, key=self.index.attr2id.get),
-            "W": self.W.tolist(),
-            "P": self.P.tolist(),
-            "b": self.b.tolist(),
+            "W": self.W,
+            "P": self.P,
+            "b": self.b,
             "config": self.config.to_dict(),
         }
 
+    def to_dict(self) -> Dict:
+        """Serialise model parameters and hyperparameters to a JSON-safe dict."""
+        return state_to_json(self._state())
+
     def save(self, path: Union[str, Path]) -> None:
-        """Save model to a JSON file."""
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(self.to_dict(), f)
+        """Save to ``.json``, ``.npz``, or ``.safetensors``, chosen by extension."""
+        save_state(path, self._state())
 
     @classmethod
     def load(cls, path: Union[str, Path]) -> "MEMM":
-        """Load a saved MEMM JSON file."""
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
+        """Load a model written by ``save``."""
+        d = load_state(path, _FORMAT)
         model = cls(config=MEMMConfig.from_dict(d["config"]))
         model.labels = list(d["labels"])
         model.index.attr2id = {a: k for k, a in enumerate(d["attributes"])}
-        shape = (len(d["attributes"]), len(model.labels))
-        model.W = np.array(d["W"], dtype=float).reshape(shape)
-        model.P = np.array(d["P"], dtype=float)
-        model.b = np.array(d["b"], dtype=float)
+        n_attrs, n_labels = len(d["attributes"]), len(model.labels)
+        model.W = np.asarray(d["W"], dtype=float).reshape(n_attrs, n_labels)
+        model.P = np.asarray(d["P"], dtype=float).reshape(n_labels + 1, n_labels)
+        model.b = np.asarray(d["b"], dtype=float)
         return model

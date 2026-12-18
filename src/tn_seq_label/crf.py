@@ -1,7 +1,6 @@
 """First-order linear-chain Conditional Random Field (CRF)."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence as PySequence, Tuple, Union
@@ -10,8 +9,11 @@ import numpy as np
 from scipy import sparse
 from scipy.optimize import minimize
 
-from .features import FeatureConfig, FeatureIndex, sequence_features
+from .features import FeatureConfig, FeatureIndex, resize, sequence_features
 from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
+from .persistence import load_state, save_state, state_to_json
+
+_FORMAT = "tn-seq-label-crf/1"
 
 
 @dataclass
@@ -220,8 +222,11 @@ class LinearChainCRF:
             masks.append(m)
         return masks
 
-    def _objective(self, theta, X, offsets, masks, weights=None):
-        """Weighted NLL + L2 penalty and exact gradient (expected - empirical)."""
+    def _objective(self, theta, X, offsets, masks, weights=None, center=None):
+        """Weighted NLL + L2 penalty and exact gradient (expected - empirical).
+
+        The penalty applies to the distance from ``center`` (zero by default).
+        """
         W, U, s, e = self._unpack(theta)
         E = np.asarray(X @ W)
         gE, gU = np.zeros_like(E), np.zeros_like(U)
@@ -263,8 +268,9 @@ class LinearChainCRF:
             gs += dn[:, 0].sum(axis=0)
             ge += dn[:, -1].sum(axis=0)
         gW = np.asarray(X.T @ gE)
-        obj = nll + 0.5 * self.c2 * float(theta @ theta)
-        grad = self._pack(gW, gU, gs, ge) + self.c2 * theta
+        shift = theta if center is None else theta - center
+        obj = nll + 0.5 * self.c2 * float(shift @ shift)
+        grad = self._pack(gW, gU, gs, ge) + self.c2 * shift
         return obj, grad
 
     def fit(
@@ -281,7 +287,35 @@ class LinearChainCRF:
         ``data``, ``y``, and ``load_options`` are passed to ``load_data``.
         ``weights`` has one value per loaded sequence.
         """
-        seq_list = load_data(data, y, sep=sep, **load_options)
+        seqs = load_data(data, y, sep=sep, **load_options)
+        return self._train(seqs, weights, update=False)
+
+    def update(
+        self,
+        data: Any,
+        y: Any = None,
+        *,
+        weights: Optional[PySequence[float]] = None,
+        sep: str = DEFAULT_SEP,
+        **load_options: Any,
+    ) -> "LinearChainCRF":
+        """Continue training the fitted model on new data.
+
+        The L2 penalty applies to the change from the current parameters, so a
+        larger ``c2`` keeps the model closer to them. New labels and attributes
+        are added. Parameters are the same as for ``fit``.
+        """
+        if self.W is None:
+            raise RuntimeError("model must be fitted before it is updated")
+        seqs = load_data(data, y, sep=sep, **load_options)
+        return self._train(seqs, weights, update=True)
+
+    def _train(
+        self,
+        seq_list: List[Sequence],
+        weights: Optional[PySequence[float]],
+        update: bool,
+    ) -> "LinearChainCRF":
         if weights is None:
             weights = [1.0] * len(seq_list)
         elif len(weights) != len(seq_list):
@@ -303,17 +337,27 @@ class LinearChainCRF:
         labs = sorted({y for s in seq_list for y in (s.y or []) if y is not None})
         if not labs:
             raise ValueError("no labelled tokens in training data")
-        self.labels = labs
         feats = [sequence_features(s, self.cfg) for s in seq_list]
-        self.index = FeatureIndex(self.min_count).fit(feats)
+        if update:
+            previous = (self.W, self.U, self.s, self.e)
+            self.labels = self.labels + [lab for lab in labs if lab not in self.labels]
+            self.index.extend(feats)
+            theta0 = self._pack(
+                *(resize(a, shape) for a, shape in zip(previous, self._shapes()))
+            )
+            center = theta0
+        else:
+            self.labels = labs
+            self.index = FeatureIndex(self.min_count).fit(feats)
+            theta0 = np.zeros(sum(int(np.prod(sh)) for sh in self._shapes()))
+            center = None
         X = sparse.vstack([self.index.transform(f) for f in feats]).tocsr()
         offsets = np.cumsum([0] + [len(s) for s in seq_list])
         masks = self._masks(seq_list)
-        theta0 = np.zeros(sum(int(np.prod(sh)) for sh in self._shapes()))
         res = minimize(
             self._objective,
             theta0,
-            args=(X, offsets, masks, weight_arr),
+            args=(X, offsets, masks, weight_arr, center),
             jac=True,
             method="L-BFGS-B",
             options={"maxiter": self.max_iter, "gtol": self.tol, "ftol": 1e-10},
@@ -374,18 +418,18 @@ class LinearChainCRF:
         )
         return float(log_zc - log_z)
 
-    def to_dict(self) -> Dict:
-        """Serialise model parameters and hyperparameters to a JSON-safe dict."""
+    def _state(self) -> Dict[str, Any]:
+        """Return the parameters: emissions W, transitions U, start s, and end e."""
         if self.W is None or self.U is None or self.s is None or self.e is None:
             raise RuntimeError("model must be fitted before serialisation")
         return {
-            "format": "tn-seq-label-crf/1",
+            "format": _FORMAT,
             "labels": self.labels,
             "attributes": sorted(self.index.attr2id, key=self.index.attr2id.get),
-            "W": self.W.tolist(),
-            "U": self.U.tolist(),
-            "s": self.s.tolist(),
-            "e": self.e.tolist(),
+            "W": self.W,
+            "U": self.U,
+            "s": self.s,
+            "e": self.e,
             "hyper": {
                 "c2": self.c2,
                 "max_iter": self.max_iter,
@@ -395,19 +439,23 @@ class LinearChainCRF:
             "features": self.cfg.to_dict(),
         }
 
+    def to_dict(self) -> Dict:
+        """Serialise model parameters and hyperparameters to a JSON-safe dict."""
+        return state_to_json(self._state())
+
     def save(self, path: Union[str, Path]) -> None:
-        """Save model to a JSON file."""
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(self.to_dict(), f)
+        """Save to ``.json``, ``.npz``, or ``.safetensors``, chosen by extension."""
+        save_state(path, self._state())
 
     @classmethod
     def load(cls, path: Union[str, Path]) -> "LinearChainCRF":
-        """Load a saved CRF JSON file."""
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
+        """Load a model written by ``save``."""
+        d = load_state(path, _FORMAT)
         m = cls(features=FeatureConfig.from_dict(d["features"]), **d["hyper"])
         m.labels = list(d["labels"])
         m.index.attr2id = {a: k for k, a in enumerate(d["attributes"])}
-        m.W = np.array(d["W"], dtype=float).reshape(len(d["attributes"]), len(m.labels))
-        m.U, m.s, m.e = (np.array(d[k], dtype=float) for k in ("U", "s", "e"))
+        m.W, m.U, m.s, m.e = (
+            np.asarray(d[k], dtype=float).reshape(shape)
+            for k, shape in zip(("W", "U", "s", "e"), m._shapes())
+        )
         return m

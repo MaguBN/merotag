@@ -16,10 +16,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+safetensors = [
+    "safetensors>=0.4",
+]
 dev = [
     "pytest>=8.0",
     "pandas>=2.0",
     "polars>=1.0",
+    "safetensors>=0.4",
 ]
 
 [tool.setuptools.packages.find]

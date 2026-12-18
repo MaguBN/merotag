@@ -4,11 +4,11 @@ Traditional NLP models for sequence labelling (**HMM**, **MEMM**, and **Linear-C
 
 ## Models
 
-| Model | Class | Training & Decoding | Persistence |
+| Model | Class | Training & Decoding | Saved parameters |
 | :--- | :--- | :--- | :--- |
-| Hidden Markov Model | `HMM` | Supervised 1st-order counts with add-alpha smoothing; log-space Viterbi | JSON (`save` / `load`) |
-| Maximum Entropy Markov Model | `MEMM` | Token features and previous label with `LogisticRegression` (`scikit-learn`); Viterbi over log-probabilities | JSON (`save` / `load`) |
-| Conditional Random Field | `LinearChainCRF` | 1st-order linear-chain CRF in NumPy/SciPy; log-space Forward-Backward, L-BFGS-B with L2, Viterbi, marginals | JSON (`save` / `load`) |
+| Hidden Markov Model | `HMM` | Supervised 1st-order counts with add-alpha smoothing; log-space Viterbi | Start, transition, and emission counts |
+| Maximum Entropy Markov Model | `MEMM` | Token features and previous label with `LogisticRegression` (`scikit-learn`); Viterbi over log-probabilities | Attribute weights `W`, previous-label weights `P`, intercept `b` |
+| Conditional Random Field | `LinearChainCRF` | 1st-order linear-chain CRF in NumPy/SciPy; log-space Forward-Backward, L-BFGS-B with L2, Viterbi, marginals | Attribute weights `W`, transitions `U`, start `s`, end `e` |
 
 ## Structure
 
@@ -17,6 +17,7 @@ src/tn_seq_label/
 ├── __init__.py   # Public package exports
 ├── io.py         # Sequence dataclass, data loading (files, tables, in-memory), label validation
 ├── features.py   # Sparse feature extraction (FeatureConfig, FeatureIndex) for MEMM and CRF
+├── persistence.py # Model files (JSON, NumPy, safetensors)
 ├── hmm.py        # HMM and HMMConfig
 ├── memm.py       # MEMM and MEMMConfig
 └── crf.py        # LinearChainCRF, CRFConfig, Forward-Backward, and Viterbi
@@ -24,9 +25,10 @@ tests/
 ├── test_io.py    # Parsing, validation, and order restoration tests
 ├── test_load_data.py # Input format, separator, and data source tests
 ├── test_tables.py # DataFrame, array, separate label, and one-token-per-row tests
-├── test_hmm.py   # HMM training, OOV smoothing, and JSON round-trip tests
-├── test_memm.py  # MEMM training, features, brute-force Viterbi, and JSON round-trip tests
-└── test_crf.py   # Brute-force FB/Viterbi checks, finite-difference gradients, and JSON round-trip tests
+├── test_persistence.py # Model file and continued training tests
+├── test_hmm.py   # HMM training, OOV smoothing, and round-trip tests
+├── test_memm.py  # MEMM training, features, brute-force Viterbi, and round-trip tests
+└── test_crf.py   # Brute-force FB/Viterbi checks, finite-difference gradients, and round-trip tests
 ```
 
 ## Installation
@@ -64,6 +66,33 @@ crf_loaded = LinearChainCRF.load("crf.json")
 crf_preds = crf_loaded.predict_one(sample)
 crf_marginals = crf_loaded.marginals(sample)
 ```
+
+### Model files
+
+`save` and `load` choose the format from the file extension:
+
+| Extension | Use |
+| :--- | :--- |
+| `.json` | Readable text; the largest files |
+| `.npz` | Compressed NumPy arrays |
+| `.safetensors` | Fastest to save and load; requires `pip install "tn-seq-label[safetensors]"` |
+
+All formats hold the same parameters and do not execute code when loaded.
+
+### Continue training
+
+`update` trains a fitted or loaded model on new data:
+
+```python
+crf = LinearChainCRF.load("crf.json")
+crf.update([[("old", "ADJ"), ("dog", "NOUN")]])
+crf.save("crf.npz")
+```
+
+- `HMM` adds the new counts. The result is the same as training on all the data together.
+- `MEMM` and `LinearChainCRF` start from the current parameters and penalise changes to them. Most of the previous knowledge is kept, but the result differs from training on all the data together. A smaller `C` (`MEMM`) or a larger `c2` (`LinearChainCRF`) keeps the model closer to the previous one.
+
+New labels and words are added in all models.
 
 ### MEMM and CRF features
 
