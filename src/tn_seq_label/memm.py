@@ -1,6 +1,7 @@
 """Supervised Maximum Entropy Markov Model (MEMM) with LogisticRegression + Viterbi."""
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -12,6 +13,18 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
 from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
+
+
+def _regularisation(C: float) -> Dict[str, float]:
+    """Return the ``LogisticRegression`` argument equivalent to ``C``.
+
+    scikit-learn 1.10 replaced ``C`` with ``alpha = 1 / C``.
+    """
+    if not C > 0:
+        raise ValueError(f"C must be positive, got {C}")
+    if "alpha" in inspect.signature(LogisticRegression).parameters:
+        return {"alpha": 1.0 / C}
+    return {"C": C}
 
 
 @dataclass
@@ -123,7 +136,7 @@ class MEMM:
             (
                 "classifier",
                 LogisticRegression(
-                    C=self.C,
+                    **_regularisation(self.C),
                     max_iter=self.max_iter,
                     class_weight=self.class_weight,
                     solver=self.solver,

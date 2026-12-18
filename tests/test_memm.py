@@ -1,7 +1,10 @@
 """Tests for supervised MEMM training, decoding, and joblib persistence."""
+import warnings
+
 import pytest
 
 from tn_seq_label import MEMM, MEMMConfig, Sequence, parse_ann_text
+from tn_seq_label import memm as memm_module
 
 
 def _toy_sequences():
@@ -48,3 +51,30 @@ def test_memm_errors_on_empty_or_unfitted():
         model.predict_one(parse_ann_text("the dog"))
     with pytest.raises(ValueError):
         model.fit([parse_ann_text("the dog")])
+
+
+def test_memm_fit_has_no_deprecation_warnings():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        MEMM(C=2.0).fit(_toy_sequences())
+
+
+def test_memm_regularisation_argument(monkeypatch):
+    class Old:
+        def __init__(self, C=1.0):
+            pass
+
+    class New:
+        def __init__(self, alpha=1.0, C="deprecated"):
+            pass
+
+    monkeypatch.setattr(memm_module, "LogisticRegression", Old)
+    assert memm_module._regularisation(4.0) == {"C": 4.0}
+    monkeypatch.setattr(memm_module, "LogisticRegression", New)
+    assert memm_module._regularisation(4.0) == {"alpha": 0.25}
+
+
+@pytest.mark.parametrize("C", [0.0, -1.0, float("nan")])
+def test_memm_rejects_non_positive_c(C):
+    with pytest.raises(ValueError, match="C must be positive"):
+        MEMM(C=C).fit(_toy_sequences())
