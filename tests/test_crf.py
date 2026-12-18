@@ -175,21 +175,39 @@ def test_save_load_round_trip(tmp_path):
         assert all(np.isclose(x[k], y[k]) for x, y in zip(a, b) for k in x)
 
 
-def test_token_class_var_tracking_and_dataflow_features():
+def test_token_class():
     assert token_class("var3") == "VAR"
     assert token_class("var") == "VAR"
     assert token_class("var3_1") == "VAR_IDX"
     assert token_class("function_name2") == "FUNC"
     assert token_class("4096") == "NUM"
-    s = Sequence([["var1", "read"], ["var2", "round", "var1"], ["print", "var2"]])
-    f = sequence_features(s, FeatureConfig(var_tracking=True, dataflow=True))
-    assert "var_seen=False" in f[0] and "var_rhs=NONE" in f[0]
-    assert "var_seen=True" in f[4] and "var_rhs=read" in f[4]
+
+
+def test_word_tracking_and_line_flow_on_text():
+    s = Sequence([["the", "dog", "sees", "the", "cat"], ["the", "cat", "runs"]])
+    f = sequence_features(s, FeatureConfig(word_tracking=True, line_flow=True))
+    seen = ["word_seen=True" in pos for pos in f]
+    assert seen == [False, False, False, True, False, True, True, False]
+    assert not any(x.startswith("hist") for pos in f[:5] for x in pos)
+    assert {"hist=the", "hist=dog", "hist=sees", "hist=cat"} <= set(f[5])
+    prefixes = ("word_src", "word_from", "role", "head_", "body_")
+    assert not any(x.startswith(prefixes) for pos in f for x in pos)
+
+
+def test_word_tracking_and_line_flow_with_pattern():
+    s = Sequence([["var1", "read"], ["var2", "round", "var1_0"], ["print", "var2"]])
+    f = sequence_features(
+        s, FeatureConfig(word_tracking=True, line_flow=True, track_pattern=r"var\d+")
+    )
     assert "BOL" in f[2] and "EOL" in f[4] and "first_line" in f[0]
-    assert "var_def=round" in f[6] and "var_def=read" in f[6]
-    assert "role=LHS" in f[2] and "lhs_from=round" in f[2]
-    assert "role=RHS" in f[4] and "rhs_gov=round" in f[4]
-    assert "role=STMT" in f[5] and "hist=read" in f[5] and "hist=round" in f[5]
+    assert "word_seen=False" in f[0] and "word_src=<NONE>" in f[0]
+    assert "word_seen=True" in f[4] and "word_src=read" in f[4]
+    assert "word_from=round" in f[6] and "word_from=read" in f[6]
+    assert not any(x.startswith("word_") for x in f[1])
+    assert "role=HEAD" in f[2] and "head_from=round" in f[2]
+    assert "role=BODY" in f[4] and "body_gov=round" in f[4]
+    assert "role=OTHER" in f[5] and "hist=read" in f[5] and "hist=round" in f[5]
+    assert "hist=var1" not in f[5]
 
 
 def test_weights_must_match_number_of_sequences():
@@ -198,14 +216,18 @@ def test_weights_must_match_number_of_sequences():
         LinearChainCRF().fit(seqs, weights=[1.0, 2.0])
 
 
-def test_code_features_are_off_by_default():
-    s = Sequence([["var1", "read"], ["var2", "round", "var1"], ["print", "var2"]])
-    code = ("var_", "role", "rhs_", "lhs_", "hist")
-    assert not any(f.startswith(code) for pos in sequence_features(s) for f in pos)
+def test_optional_features_are_off_by_default():
+    s = Sequence([["the", "dog"], ["the", "cat"]])
+    optional = ("word_", "role", "body_", "head_", "hist")
+    assert not any(f.startswith(optional) for pos in sequence_features(s) for f in pos)
 
 
-def test_code_features_setting_is_saved(tmp_path):
-    cfg = FeatureConfig(var_tracking=True, dataflow=True)
+def test_optional_features_are_saved(tmp_path):
+    cfg = FeatureConfig(word_tracking=True, line_flow=True, track_pattern="it|she")
     path = tmp_path / "crf.json"
-    LinearChainCRF(features=cfg).fit(_toy_sequences()).save(path)
-    assert LinearChainCRF.load(path).cfg == cfg
+    seqs = _toy_sequences()
+    model = LinearChainCRF(features=cfg).fit(seqs)
+    model.save(path)
+    loaded = LinearChainCRF.load(path)
+    assert loaded.cfg == cfg
+    assert loaded.predict(seqs) == model.predict(seqs)

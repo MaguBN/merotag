@@ -36,27 +36,37 @@ def token_class(tok: str) -> str:
     return "WORD"
 
 
-def _var_id(tok: str) -> Optional[str]:
-    """Extract base variable identifier (e.g. ``var3_1`` -> ``var3``), or ``None``."""
-    m = re.match(r"^(var\d+)", tok)
-    return m.group(1) if m else None
+def _tracked_id(tok: str, pattern: Optional[str]) -> Optional[str]:
+    """Return the part of ``tok`` matched by ``pattern`` at its start, or ``None``.
+
+    With the pattern ``var\\d+``, ``var3_1`` gives ``var3``.
+    """
+    m = re.match(pattern, tok) if pattern is not None else None
+    return (m.group(0) or None) if m else None
 
 
 @dataclass
 class FeatureConfig:
     """Configurable feature groups for ``sequence_features``.
 
-    ``var_tracking`` and ``dataflow`` describe source code whose variables are
-    named ``var``, ``var1``, ``var2``, and so on. They are off by default.
+    ``word_tracking`` marks words that occur earlier in the sequence, and
+    ``line_flow`` adds the words of earlier lines. Both are off by default.
+
+    ``track_pattern`` is a regular expression, matched at the start of each
+    token, for words that name something defined in the sequence, such as
+    variables in source code (``var\\d+``). With it, ``word_tracking`` covers only
+    these words and adds the words they were defined from, and ``line_flow`` adds
+    the role of each token in lines that start with one of them.
     """
 
     window: int = 2
     affixes: Tuple[int, ...] = (2, 3)
     line_bag: bool = True
     cross_line: bool = True
-    var_tracking: bool = False
-    dataflow: bool = False
+    word_tracking: bool = False
+    line_flow: bool = False
     identity_only: bool = False
+    track_pattern: Optional[str] = None
 
     def to_dict(self) -> Dict:
         d = dict(self.__dict__)
@@ -70,48 +80,61 @@ class FeatureConfig:
         return cls(**d)
 
 
-def _compute_var_tracking(
-    lines: List[List[str]],
-) -> Dict[Tuple[int, int], Tuple[bool, str, frozenset]]:
-    """Input-only reaching-definitions summary per ``(line, col)`` for variables."""
-    seen_info: Dict[Tuple[int, int], Tuple[bool, str, frozenset]] = {}
-    last_rhs: Dict[str, str] = {}
-    closure: Dict[str, frozenset] = {}
+def _compute_seen(lines: List[List[str]], pattern: Optional[str]) -> Dict:
+    """Whether the word at each ``(line, col)`` occurs earlier in the sequence.
+
+    With a pattern, only tracked words are included.
+    """
+    out: Dict[Tuple[int, int], bool] = {}
     seen = set()
     for i, ln in enumerate(lines):
         for j, tok in enumerate(ln):
-            vid = _var_id(tok)
-            if vid is not None:
-                seen_info[(i, j)] = (
-                    vid in seen,
-                    last_rhs.get(vid, "NONE"),
-                    closure.get(vid, frozenset()),
+            word = tok if pattern is None else _tracked_id(tok, pattern)
+            if word is not None:
+                out[(i, j)] = word in seen
+                seen.add(word)
+    return out
+
+
+def _compute_sources(
+    lines: List[List[str]], pattern: Optional[str]
+) -> Dict[Tuple[int, int], Tuple[str, frozenset]]:
+    """Sources of each tracked word, taken from earlier lines that start with it.
+
+    The value is the first untracked word of the last such line, and all
+    untracked words that reach it directly or through other tracked words.
+    """
+    out: Dict[Tuple[int, int], Tuple[str, frozenset]] = {}
+    source: Dict[str, str] = {}
+    closure: Dict[str, frozenset] = {}
+    for i, ln in enumerate(lines):
+        ids = [_tracked_id(tok, pattern) for tok in ln]
+        for j, word in enumerate(ids):
+            if word is not None:
+                out[(i, j)] = (
+                    source.get(word, "<NONE>"),
+                    closure.get(word, frozenset()),
                 )
-        for tok in ln:
-            vid = _var_id(tok)
-            if vid is not None:
-                seen.add(vid)
-        if len(ln) > 1:
-            lhs = _var_id(ln[0])
-            if lhs is not None:
-                rhs = [t for t in ln[1:] if token_class(t) not in ("VAR", "VAR_IDX")]
-                last_rhs[lhs] = rhs[0] if rhs else "VARONLY"
-                cl = set(rhs)
-                for t in ln[1:]:
-                    v = _var_id(t)
-                    if v is not None:
-                        cl |= closure.get(v, frozenset())
-                closure[lhs] = frozenset(cl)
-    return seen_info
+        if len(ln) > 1 and ids[0] is not None:
+            words = [t for t, w in zip(ln[1:], ids[1:]) if w is None]
+            reached = set(words)
+            for w in ids[1:]:
+                if w is not None:
+                    reached |= closure.get(w, frozenset())
+            source[ids[0]] = words[0] if words else "<TRACKED>"
+            closure[ids[0]] = frozenset(reached)
+    return out
 
 
-def _compute_history(lines: List[List[str]]) -> List[frozenset]:
-    """Non-variable tokens observed on earlier lines."""
+def _compute_history(
+    lines: List[List[str]], pattern: Optional[str]
+) -> List[frozenset]:
+    """Untracked words observed on earlier lines."""
     history: List[frozenset] = []
     acc: set = set()
     for ln in lines:
         history.append(frozenset(acc))
-        acc |= {t for t in ln if token_class(t) not in ("VAR", "VAR_IDX")}
+        acc |= {t for t in ln if _tracked_id(t, pattern) is None}
     return history
 
 
@@ -122,14 +145,13 @@ def sequence_features(
     """Return binary attribute names for every position of ``seq``."""
     lines = seq.lines
     n_lines = len(lines)
-    seen_info = (
-        _compute_var_tracking(lines)
-        if (cfg.var_tracking and not cfg.identity_only)
-        else {}
-    )
+    pattern = cfg.track_pattern
+    tracking = cfg.word_tracking and not cfg.identity_only
+    seen = _compute_seen(lines, pattern) if tracking else {}
+    sources = _compute_sources(lines, pattern) if tracking else {}
     history = (
-        _compute_history(lines)
-        if (cfg.dataflow and not cfg.identity_only)
+        _compute_history(lines, pattern)
+        if cfg.line_flow and not cfg.identity_only
         else []
     )
 
@@ -192,32 +214,29 @@ def sequence_features(
             f.append(f"lineidx={min(i, 8)}")
             f.append(f"rlineidx={min(n_lines - 1 - i, 8)}")
 
-        # 5. Variable tracking (reaching definitions)
-        if cfg.var_tracking:
-            if (i, j) in seen_info:
-                seen_flag, rhs, cl = seen_info[(i, j)]
-                f.append("var_seen=" + str(seen_flag))
-                f.append("var_rhs=" + rhs)
-                f.extend("var_def=" + t for t in sorted(cl))
-            elif cls == "VAR":
-                f.append("var_noid")
+        # 5. Repeated words and sources of tracked words
+        if (i, j) in seen:
+            f.append("word_seen=" + str(seen[(i, j)]))
+        if (i, j) in sources:
+            src, reached = sources[(i, j)]
+            f.append("word_src=" + src)
+            f.extend("word_from=" + t for t in sorted(reached))
 
-        # 6. Dataflow role and prior-line history
-        if cfg.dataflow:
-            is_assign = line_len > 1 and token_class(ln[0]) in ("VAR", "VAR_IDX")
-            role = ("LHS" if j == 0 else "RHS") if is_assign else "STMT"
-            f.append("role=" + role)
-            f.append("role|w=" + role + "|" + tok)
-            if role == "LHS":
-                f.extend("lhs_from=" + t for t in sorted(set(ln[1:])))
-                f.append(f"lhs_nrhs={min(line_len - 1, 4)}")
-            elif role == "RHS":
-                gov = [
-                    t for t in ln[1:j] if token_class(t) not in ("VAR", "VAR_IDX")
-                ]
-                f.append("rhs_gov=" + (gov[-1] if gov else "<NONE>"))
+        # 6. Words from earlier lines and role within the line
+        if cfg.line_flow:
             f.extend("hist=" + t for t in sorted(history[i]))
-            f.extend(f"hist|{role}=" + t for t in sorted(history[i]))
+            if pattern is not None:
+                has_head = line_len > 1 and _tracked_id(ln[0], pattern) is not None
+                role = ("HEAD" if j == 0 else "BODY") if has_head else "OTHER"
+                f.append("role=" + role)
+                f.append("role|w=" + role + "|" + tok)
+                if role == "HEAD":
+                    f.extend("head_from=" + t for t in sorted(set(ln[1:])))
+                    f.append(f"head_nbody={min(line_len - 1, 4)}")
+                elif role == "BODY":
+                    gov = [t for t in ln[1:j] if _tracked_id(t, pattern) is None]
+                    f.append("body_gov=" + (gov[-1] if gov else "<NONE>"))
+                f.extend(f"hist|{role}=" + t for t in sorted(history[i]))
 
         feats.append(f)
     return feats

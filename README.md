@@ -65,12 +65,24 @@ crf_preds = crf_loaded.predict_one(sample)
 crf_marginals = crf_loaded.marginals(sample)
 ```
 
-The CRF can also use features for source code whose variables are named `var1`, `var2`, and so on. They are off by default:
+### Optional CRF features
+
+Two feature groups are off by default:
+
+- `word_tracking`: marks words that occur earlier in the sequence.
+- `line_flow`: adds the words of earlier lines. It has no effect on single-line sequences.
 
 ```python
 from tn_seq_label import FeatureConfig
 
-crf = LinearChainCRF(features=FeatureConfig(var_tracking=True, dataflow=True))
+crf = LinearChainCRF(features=FeatureConfig(word_tracking=True, line_flow=True))
+```
+
+`track_pattern` is a regular expression for words that name something defined in the sequence, such as variables in source code. With it, `word_tracking` covers only these words and adds the words they were defined from, and `line_flow` adds the role of each token in lines that start with one of them:
+
+```python
+features = FeatureConfig(word_tracking=True, line_flow=True, track_pattern=r"var\d+")
+crf = LinearChainCRF(features=features)
 ```
 
 Only load `joblib` files from trusted sources: loading one can execute code.
