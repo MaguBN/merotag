@@ -1,0 +1,192 @@
+"""Correctness tests for LinearChainCRF and sparse feature extraction."""
+import itertools
+
+import numpy as np
+import pytest
+from scipy import sparse
+from scipy.special import logsumexp
+
+from tn_seq_label import (
+    CRFConfig,
+    FeatureConfig,
+    LinearChainCRF,
+    Sequence,
+    forward_backward,
+    parse_ann_text,
+    sequence_features,
+    sequence_score,
+    token_class,
+    viterbi,
+)
+
+RNG = np.random.default_rng(0)
+
+
+def random_potentials(n_steps, n_labels, rng=RNG):
+    return (
+        rng.normal(size=(n_steps, n_labels)),
+        rng.normal(size=(n_labels, n_labels)),
+        rng.normal(size=n_labels),
+        rng.normal(size=n_labels),
+    )
+
+
+def brute_force(emis, trans, start, end, mask=None):
+    n_steps, n_labels = emis.shape
+    paths, scores = [], []
+    for y in itertools.product(range(n_labels), repeat=n_steps):
+        if mask is not None and not all(mask[t, y[t]] for t in range(n_steps)):
+            continue
+        paths.append(y)
+        scores.append(sequence_score(emis, trans, start, end, y))
+    return paths, np.array(scores)
+
+
+@pytest.mark.parametrize("n_steps,n_labels", [(1, 3), (2, 2), (4, 3), (5, 2)])
+def test_partition_function_and_marginals_vs_brute_force(n_steps, n_labels):
+    emis, trans, start, end = random_potentials(n_steps, n_labels)
+    log_z, node, edge = forward_backward(emis, trans, start, end)
+    paths, scores = brute_force(emis, trans, start, end)
+    assert np.isclose(log_z, logsumexp(scores))
+    p = np.exp(scores - logsumexp(scores))
+    bf_node = np.zeros((n_steps, n_labels))
+    bf_edge = np.zeros((n_labels, n_labels))
+    for y, py in zip(paths, p):
+        for t in range(n_steps):
+            bf_node[t, y[t]] += py
+        for t in range(1, n_steps):
+            bf_edge[y[t - 1], y[t]] += py
+    assert np.allclose(node, bf_node)
+    assert np.allclose(edge, bf_edge)
+    assert np.allclose(node.sum(axis=1), 1.0)
+
+
+def test_masked_partition_function():
+    n_steps, n_labels = 4, 3
+    emis, trans, start, end = random_potentials(n_steps, n_labels)
+    mask = np.ones((n_steps, n_labels), dtype=bool)
+    mask[1] = [False, True, False]
+    mask[3] = [True, False, True]
+    log_zc, node, _ = forward_backward(emis, trans, start, end, mask)
+    _, scores = brute_force(emis, trans, start, end, mask)
+    assert np.isclose(log_zc, logsumexp(scores))
+    assert np.allclose(node.sum(axis=1), 1.0)
+    assert np.all(node[~mask] == 0)
+
+
+@pytest.mark.parametrize("n_steps,n_labels", [(1, 4), (3, 3), (6, 2)])
+def test_viterbi_vs_brute_force(n_steps, n_labels):
+    for _ in range(5):
+        emis, trans, start, end = random_potentials(n_steps, n_labels)
+        path, score = viterbi(emis, trans, start, end)
+        paths, scores = brute_force(emis, trans, start, end)
+        assert tuple(path) == paths[int(np.argmax(scores))]
+        assert np.isclose(score, scores.max())
+
+
+def _toy_sequences():
+    data = [
+        "var::taint GET::taint\nvar::ntaint mysql_real_escape_string::san var::taint\necho::und var::ntaint",
+        "var::taint POST::taint\necho::und var::taint",
+        "var::taint GET::taint\nvar::ntaint CAST_NUM::san var::taint\nvar::und mysql_connect::und",
+        "var::taint SESSION::taint\nvar::taint SQL_QUERY::taint var::taint\nmysql_query::und",
+    ]
+    return [parse_ann_text(d, name=str(k)) for k, d in enumerate(data)]
+
+
+def _prepared(model, seqs):
+    model.labels = sorted({y for s in seqs for y in s.y if y is not None})
+    feats = model._featurise(seqs)
+    model.index = model.index.__class__(1).fit(feats)
+    X = sparse.vstack([model.index.transform(f) for f in feats]).tocsr()
+    offsets = np.cumsum([0] + [len(s) for s in seqs])
+    masks = model._masks(seqs)
+    return X, offsets, masks
+
+
+@pytest.mark.parametrize("with_unknown", [False, True])
+def test_gradient_vs_finite_differences(with_unknown):
+    seqs = _toy_sequences()[:3]
+    if with_unknown:
+        seqs[0].labels[1][0] = None
+        seqs[2].labels[0][1] = None
+    model = LinearChainCRF(c2=0.3, features=FeatureConfig(window=1, affixes=(2,)))
+    X, offsets, masks = _prepared(model, seqs)
+    assert with_unknown == any((m.sum(axis=1) > 1).any() for m in masks)
+    n = (
+        len(model.index) * len(model.labels)
+        + len(model.labels) ** 2
+        + 2 * len(model.labels)
+    )
+    theta = np.random.default_rng(1).normal(scale=0.5, size=n)
+    _, grad = model._objective(theta, X, offsets, masks)
+    eps = 1e-6
+    num = np.zeros(n)
+    for k in range(n):
+        d = np.zeros(n)
+        d[k] = eps
+        num[k] = (
+            model._objective(theta + d, X, offsets, masks)[0]
+            - model._objective(theta - d, X, offsets, masks)[0]
+        ) / (2 * eps)
+    assert np.allclose(grad, num, rtol=1e-5, atol=1e-6), np.abs(grad - num).max()
+
+
+def test_none_labels_marginalised_in_training():
+    seqs = _toy_sequences()
+    seqs[1].labels[1][1] = None
+    m = LinearChainCRF(c2=0.1).fit(seqs)
+    assert None not in m.labels
+    ll = m.log_likelihood(seqs[1])
+    assert ll <= 0.0
+    full = parse_ann_text("var::taint POST::taint\necho::und var::taint")
+    assert ll >= m.log_likelihood(full) - 1e-9
+
+
+def test_overfits_toy_dataset_and_marginals_sum_to_one():
+    seqs = _toy_sequences()
+    m = LinearChainCRF(c2=1e-3, max_iter=500).fit(seqs)
+    for s in seqs:
+        assert m.predict_one(s) == s.y
+        for row in m.marginals(s):
+            assert np.isclose(sum(row.values()), 1.0)
+    assert m.predict_one(Sequence([])) == []
+    assert m.marginals(Sequence([])) == []
+
+
+def test_identity_only_overfits_toy():
+    seqs = _toy_sequences()
+    m = LinearChainCRF(c2=1e-3, features=FeatureConfig(identity_only=True)).fit(seqs)
+    acc = np.mean([p == g for s in seqs for p, g in zip(m.predict_one(s), s.y)])
+    assert acc > 0.8
+
+
+def test_save_load_round_trip(tmp_path):
+    seqs = _toy_sequences()
+    cfg = CRFConfig(c2=0.5, features=FeatureConfig(window=1))
+    m = LinearChainCRF(config=cfg).fit(seqs)
+    p = tmp_path / "crf.json"
+    m.save(p)
+    m2 = LinearChainCRF.load(p)
+    assert m2.labels == m.labels and m2.config == m.config
+    for s in seqs:
+        assert m2.predict_one(s) == m.predict_one(s)
+        a, b = m.marginals(s), m2.marginals(s)
+        assert all(np.isclose(x[k], y[k]) for x, y in zip(a, b) for k in x)
+
+
+def test_token_class_var_tracking_and_dataflow_features():
+    assert token_class("var3") == "VAR"
+    assert token_class("var") == "VAR"
+    assert token_class("var3_1") == "VAR_IDX"
+    assert token_class("function_name2") == "FUNC"
+    assert token_class("4096") == "NUM"
+    s = Sequence([["var1", "GET"], ["var2", "CAST_NUM", "var1"], ["echo", "var2"]])
+    f = sequence_features(s)
+    assert "var_seen=False" in f[0] and "var_rhs=NONE" in f[0]
+    assert "var_seen=True" in f[4] and "var_rhs=GET" in f[4]
+    assert "BOL" in f[2] and "EOL" in f[4] and "first_line" in f[0]
+    assert "var_def=CAST_NUM" in f[6] and "var_def=GET" in f[6]
+    assert "role=LHS" in f[2] and "lhs_from=CAST_NUM" in f[2]
+    assert "role=RHS" in f[4] and "rhs_gov=CAST_NUM" in f[4]
+    assert "role=STMT" in f[5] and "hist=GET" in f[5] and "hist=CAST_NUM" in f[5]
