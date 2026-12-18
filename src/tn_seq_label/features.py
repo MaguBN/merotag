@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
+from itertools import chain, repeat
 from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
@@ -13,6 +16,7 @@ from .io import Sequence
 _RE_NUM = re.compile(r"[-+]?\d+([.,]\d+)*")
 
 
+@lru_cache(maxsize=1 << 16)
 def token_class(tok: str) -> str:
     """Return the general shape of a token.
 
@@ -62,6 +66,18 @@ class FeatureConfig:
     word_tracking: Union[bool, str] = False
     line_flow: bool = False
     identity_only: bool = False
+
+    def __post_init__(self) -> None:
+        self.affixes = tuple(self.affixes)
+        if self.window < 0 or any(k < 1 for k in self.affixes):
+            raise ValueError("window must be at least 0 and affixes at least 1")
+        if isinstance(self.word_tracking, str):
+            try:
+                re.compile(self.word_tracking)
+            except re.error as exc:
+                raise ValueError(
+                    f"word_tracking is not a valid regular expression: {exc}"
+                ) from exc
 
     def to_dict(self) -> Dict:
         d = dict(self.__dict__)
@@ -133,48 +149,75 @@ def _compute_history(
     return history
 
 
+def _token_attributes(tok: str, affixes: Tuple[int, ...]) -> List[str]:
+    """Attributes that depend only on the token."""
+    f = ["bias", "w=" + tok, "cls=" + token_class(tok)]
+    for k in affixes:
+        if len(tok) > k:
+            f.append(f"pre{k}={tok[:k]}")
+            f.append(f"suf{k}={tok[-k:]}")
+    if any(c.isdigit() for c in tok):
+        f.append("has_digit")
+    return f
+
+
+def _line_attributes(
+    lines: List[List[str]], i: int, cfg: FeatureConfig
+) -> Tuple[List[str], List[str]]:
+    """Attributes shared by all tokens of line ``i``: line bag and cross-line."""
+    n_lines = len(lines)
+    bag: List[str] = []
+    if cfg.line_bag:
+        bag = ["line0=" + lines[i][0]]
+        bag.extend("inline=" + t for t in sorted(set(lines[i])))
+    cross: List[str] = []
+    if cfg.cross_line and n_lines > 1:  # constant in single-line sequences
+        if i == 0:
+            cross.append("first_line")
+        if i == n_lines - 1:
+            cross.append("last_line")
+        before = lines[i - 1] if i > 0 else ["<BOS>"]
+        after = lines[i + 1] if i + 1 < n_lines else ["<EOS>"]
+        cross.append("prevline0=" + (before[0] if before else "<EMPTY>"))
+        cross.append("nextline0=" + (after[0] if after else "<EMPTY>"))
+        cross.append(f"lineidx={min(i, 8)}")
+        cross.append(f"rlineidx={min(n_lines - 1 - i, 8)}")
+    return bag, cross
+
+
 def sequence_features(
     seq: Sequence,
     cfg: FeatureConfig = FeatureConfig(),
 ) -> List[List[str]]:
     """Return binary attribute names for every position of ``seq``."""
     lines = seq.lines
-    n_lines = len(lines)
     pattern = (cfg.word_tracking or None) if isinstance(cfg.word_tracking, str) else None
-    tracking = cfg.word_tracking and not cfg.identity_only
-    seen = _compute_seen(lines, pattern) if tracking else {}
-    sources = _compute_sources(lines, pattern) if tracking else {}
-    history = (
-        _compute_history(lines, pattern)
-        if cfg.line_flow and not cfg.identity_only
-        else []
-    )
+    if cfg.identity_only:
+        return [["bias", "w=" + tok] for tok in seq.tokens]
 
+    seen = _compute_seen(lines, pattern) if cfg.word_tracking else {}
+    sources = _compute_sources(lines, pattern) if cfg.word_tracking else {}
+    history = _compute_history(lines, pattern) if cfg.line_flow else []
+    line_attrs = [
+        _line_attributes(lines, i, cfg) if ln else ([], [])
+        for i, ln in enumerate(lines)
+    ]
     feats: List[List[str]] = []
     for i, j in seq.order:
         ln = lines[i]
         tok = ln[j]
-        cls = token_class(tok)
-        f = ["bias", "w=" + tok]
-        if cfg.identity_only:
-            feats.append(f)
-            continue
-
-        # 1. Token shape and within-line position
-        f.append("cls=" + cls)
-        for k in cfg.affixes:
-            if len(tok) > k:
-                f.append(f"pre{k}=" + tok[:k])
-                f.append(f"suf{k}=" + tok[-k:])
-        if any(c.isdigit() for c in tok):
-            f.append("has_digit")
         line_len = len(ln)
-        f.extend([
-            f"pos={min(j, 4)}",
+        bag, cross = line_attrs[i]
+        f = _token_attributes(tok, cfg.affixes)
+
+        # 1. Position in the line
+        pos = f"pos={min(j, 4)}"
+        f.extend((
+            pos,
             f"rpos={min(line_len - 1 - j, 4)}",
             f"llen={min(line_len, 6)}",
-            f"pos={min(j, 4)}|cls={cls}",
-        ])
+            f"{pos}|cls={token_class(tok)}",
+        ))
         if j == 0:
             f.append("BOL")
         if j == line_len - 1:
@@ -182,32 +225,26 @@ def sequence_features(
 
         # 2. Local context window and bigrams
         for d in range(1, cfg.window + 1):
-            for sgn, name in ((-1, "-"), (1, "+")):
-                jj = j + sgn * d
-                if 0 <= jj < line_len:
-                    f.append(f"w{name}{d}=" + ln[jj])
-                    f.append(f"c{name}{d}=" + token_class(ln[jj]))
-                else:
-                    f.append(f"w{name}{d}=" + ("<BOL>" if sgn < 0 else "<EOL>"))
+            if j >= d:
+                near = ln[j - d]
+                f.append(f"w-{d}={near}")
+                f.append(f"c-{d}={token_class(near)}")
+            else:
+                f.append(f"w-{d}=<BOL>")
+            if j + d < line_len:
+                near = ln[j + d]
+                f.append(f"w+{d}={near}")
+                f.append(f"c+{d}={token_class(near)}")
+            else:
+                f.append(f"w+{d}=<EOL>")
         f.append("w-1|w=" + (ln[j - 1] if j > 0 else "<BOL>") + "|" + tok)
         f.append("w|w+1=" + tok + "|" + (ln[j + 1] if j + 1 < line_len else "<EOL>"))
 
-        # 3. Line bag
+        # 3. Line bag and 4. Cross-line context
         if cfg.line_bag:
-            f.append("line0=" + ln[0])
-            f.extend("inline=" + t for t in sorted(set(ln)))
+            f.extend(bag)
             f.append("line0|w=" + ln[0] + "|" + tok)
-
-        # 4. Cross-line context (constant in single-line sequences)
-        if cfg.cross_line and n_lines > 1:
-            if i == 0:
-                f.append("first_line")
-            if i == n_lines - 1:
-                f.append("last_line")
-            f.append("prevline0=" + (lines[i - 1][0] if i > 0 else "<BOS>"))
-            f.append("nextline0=" + (lines[i + 1][0] if i + 1 < n_lines else "<EOS>"))
-            f.append(f"lineidx={min(i, 8)}")
-            f.append(f"rlineidx={min(n_lines - 1 - i, 8)}")
+        f.extend(cross)
 
         # 5. Repeated words and sources of tracked words
         if (i, j) in seen:
@@ -251,20 +288,32 @@ class FeatureIndex:
         self.min_count = min_count
         self.attr2id: Dict[str, int] = {}
 
-    def fit(self, feat_lists: Iterable[List[List[str]]]) -> "FeatureIndex":
+    def fit(
+        self,
+        feat_lists: Iterable[List[List[str]]],
+        repeats: Optional[Iterable[int]] = None,
+    ) -> "FeatureIndex":
+        """Replace the index with the attributes of ``feat_lists``."""
         self.attr2id = {}
-        return self.extend(feat_lists)
+        return self.extend(feat_lists, repeats)
 
-    def extend(self, feat_lists: Iterable[List[List[str]]]) -> "FeatureIndex":
+    def extend(
+        self,
+        feat_lists: Iterable[List[List[str]]],
+        repeats: Optional[Iterable[int]] = None,
+    ) -> "FeatureIndex":
         """Add new attributes after the existing ones, which keep their indices.
 
-        ``min_count`` applies to the counts in ``feat_lists`` only.
+        ``min_count`` applies to the counts in ``feat_lists`` only. ``repeats``
+        gives the number of times that each item of ``feat_lists`` occurs.
         """
-        counts: Dict[str, int] = {}
-        for fl in feat_lists:
-            for pos in fl:
-                for a in pos:
-                    counts[a] = counts.get(a, 0) + 1
+        counts: Counter = Counter()
+        for fl, n in zip(feat_lists, repeat(1) if repeats is None else repeats):
+            if n == 1:
+                counts.update(chain.from_iterable(fl))
+                continue
+            for a, c in Counter(chain.from_iterable(fl)).items():
+                counts[a] += n * c
         new = sorted(
             a for a, c in counts.items() if c >= self.min_count and a not in self.attr2id
         )
@@ -282,16 +331,16 @@ class FeatureIndex:
         return len(self.attr2id)
 
     def transform(self, feats: List[List[str]]) -> sparse.csr_matrix:
-        rows: List[int] = []
-        cols: List[int] = []
-        for t, pos in enumerate(feats):
-            for a in set(pos):
-                k = self.attr2id.get(a)
-                if k is not None:
-                    rows.append(t)
-                    cols.append(k)
-        data = np.ones(len(rows), dtype=np.float64)
+        """Return a binary matrix with one row per position; new attributes are ignored."""
+        get = self.attr2id.get
+        columns: List[int] = []
+        ends = [0]
+        for pos in feats:
+            row = set(map(get, pos))
+            row.discard(None)
+            columns.extend(sorted(row))
+            ends.append(len(columns))
         return sparse.csr_matrix(
-            (data, (rows, cols)),
+            (np.ones(len(columns)), columns, ends),
             shape=(len(feats), len(self.attr2id)),
         )

@@ -4,11 +4,13 @@ from __future__ import annotations
 import csv
 import json
 import os
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import (
     Any,
     Dict,
     Iterable,
+    Iterator,
     List,
     Optional,
     Sequence as PySequence,
@@ -50,6 +52,15 @@ class Sequence:
     meta: Dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if any(isinstance(ln, str) for ln in self.lines):
+            raise TypeError(
+                "lines must be a list of token lists, such as [['the', 'dog']]; "
+                "use as_sequence for a list of tokens"
+            )
+        if self.labels is not None:
+            sizes = [len(ln) for ln in self.lines]
+            if [len(row) for row in self.labels] != sizes:
+                raise ValueError("labels must have the same layout as lines")
         if not self.order:
             self.order = [
                 (i, j) for i, ln in enumerate(self.lines) for j in range(len(ln))
@@ -77,13 +88,30 @@ def _make_order(lines: List[List[str]], reverse_lines: bool) -> List[Tuple[int, 
     return order
 
 
+def _label_tuple(label_set: Optional[Iterable[str]]) -> Optional[Tuple[str, ...]]:
+    """Return ``label_set`` as a tuple, so that iterators can be used many times."""
+    if isinstance(label_set, str):
+        raise TypeError(f"label_set must be a collection of labels, got {label_set!r}")
+    return None if label_set is None else tuple(label_set)
+
+
+@contextmanager
+def _open_text(path: PathLike, newline: Optional[str] = None) -> Iterator[Any]:
+    """Open a UTF-8 file, with or without a byte order mark."""
+    try:
+        with open(path, encoding="utf-8-sig", newline=newline) as f:
+            yield f
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{os.fspath(path)}: the file is not UTF-8 ({exc})") from exc
+
+
 def check_label(
     lab: Optional[str],
     label_set: Optional[Iterable[str]],
     where: str,
 ) -> str:
     """Check that a label is not empty and belongs to ``label_set``, if given."""
-    allowed = None if label_set is None else set(label_set)
+    allowed = _label_tuple(label_set)
     if not lab or (allowed is not None and lab not in allowed):
         exp = f"one of {sorted(allowed)}" if allowed is not None else "a non-empty label"
         raise AnnotationError(f"{where}: invalid label {lab!r}; expected {exp}")
@@ -237,6 +265,11 @@ def _group_rows(
                 f"{at}: missing token in {text_col!r} (pandas.read_csv reads text "
                 "such as 'NA' and 'null' as missing unless keep_default_na=False)"
             )
+        if "\n" in str(token):
+            raise AnnotationError(
+                f"{at}: the token contains a line break (in CSV and TSV files, a "
+                'quotation mark must be written as """")'
+            )
         label = row.get(label_col) if label_col else None
         groups.setdefault(group, []).append(
             (str(token), None if label == "" else _label_text(label, names))
@@ -299,7 +332,7 @@ def _align_labels(
     n = sum(len(ln) for ln in lines)
     if len(flat) != n:
         raise ValueError(f"{where}: {len(flat)} labels for {n} tokens")
-    allowed = None if label_set is None else tuple(label_set)
+    allowed = _label_tuple(label_set)
     it = iter(flat)
     out: List[List[Optional[str]]] = []
     for ln in lines:
@@ -330,7 +363,7 @@ def parse_ann_text(
     token unchanged and ``True`` requires a label on every token.
     """
     _check_sep(sep)
-    allowed = None if label_set is None else tuple(label_set)
+    allowed = _label_tuple(label_set)
     rows = [raw.strip().split() for raw in text.splitlines()]
     rows = [(n, r) for n, r in enumerate(rows, 1) if r]
     if annotated is None:
@@ -350,6 +383,8 @@ def parse_ann_text(
                 if sep not in t:
                     raise AnnotationError(f"{where}: missing {sep}LABEL")
                 obs, lab = t.rsplit(sep, 1)
+                if not obs:
+                    raise AnnotationError(f"{where}: missing token before {sep}")
                 ll.append(check_label(lab, allowed, where))
             else:
                 obs = t
@@ -374,7 +409,7 @@ def load_ann_file(
     annotated: Optional[bool] = None,
 ) -> List[Sequence]:
     """Load one text file as a single sequence or one sequence per line."""
-    with open(path, encoding="utf-8-sig", errors="replace") as f:
+    with _open_text(path) as f:
         seq = parse_ann_text(
             f.read(),
             name=os.path.basename(path),
@@ -397,6 +432,7 @@ def load_ann_dir(
 ) -> List[Sequence]:
     """Load all ``*.ann`` files in ``folder`` in sorted filename order."""
     out: List[Sequence] = []
+    label_set = _label_tuple(label_set)
     for fn in sorted(os.listdir(folder)):
         if fn.endswith(".ann"):
             for seq in load_ann_file(
@@ -405,6 +441,18 @@ def load_ann_dir(
                 seq.meta.update(meta or {})
                 out.append(seq)
     return out
+
+
+def _csv_rows(reader: "csv.DictReader[str]", path: PathLike) -> Iterator[Dict[str, str]]:
+    """Return the rows, after checking that none has more cells than the header."""
+    for row in reader:
+        extra = row.pop(None, None)  # type: ignore[call-overload]
+        if any(extra or ()):
+            raise ValueError(
+                f"{path}: line {reader.line_num}: more cells than columns; "
+                "text that contains the delimiter must be quoted"
+            )
+        yield row
 
 
 def load_csv(
@@ -425,16 +473,18 @@ def load_csv(
     token and rows with the same value in that column form a sequence.
     """
     csv.field_size_limit(1 << 30)
+    label_set = _label_tuple(label_set)
     out: List[Sequence] = []
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    with _open_text(path, newline="") as f:
         reader = csv.DictReader(f, delimiter=delimiter)
         if reader.fieldnames is not None and text_col not in reader.fieldnames:
             raise ValueError(
                 f"{path}: column {text_col!r} not found in {list(reader.fieldnames)}"
             )
+        rows = _csv_rows(reader, path)
         if group_col is not None:
             return _group_rows(
-                reader,
+                rows,
                 os.fspath(path),
                 text_col,
                 label_col,
@@ -442,7 +492,7 @@ def load_csv(
                 reverse_lines,
                 label_set,
             )
-        for k, row in enumerate(reader):
+        for k, row in enumerate(rows):
             raw = (row.get(label_col) or "").strip() if label_col else ""
             seq = parse_ann_text(
                 row.get(text_col) or "",
@@ -454,7 +504,11 @@ def load_csv(
             )
             if raw:
                 seq.labels = _align_labels(
-                    seq.lines, _parse_labels(raw), f"{path}: row {k}", label_set
+                    seq.lines,
+                    _parse_labels(raw),
+                    f"{path}: row {k}",
+                    label_set,
+                    allow_unknown=True,
                 )
             seq.meta = {
                 key: val
@@ -558,6 +612,13 @@ def _record_to_sequence(
     return seq
 
 
+def _parse_json(text: str, where: str) -> Any:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{where}: invalid JSON ({exc})") from exc
+
+
 def load_json(
     path: PathLike,
     text_col: str = "text",
@@ -574,11 +635,14 @@ def load_json(
     list of tokens or ``[token, label]`` pairs, or ``token<sep>LABEL`` text.
     With ``group_col``, each record is an object that holds one token.
     """
-    with open(path, encoding="utf-8-sig") as f:
+    label_set = _label_tuple(label_set)
+    with _open_text(path) as f:
         if os.fspath(path).lower().endswith(".jsonl"):
-            records = [(n, json.loads(ln)) for n, ln in enumerate(f, 1) if ln.strip()]
+            records = [
+                (n, _parse_json(ln, f"{path}:{n}")) for n, ln in enumerate(f, 1) if ln.strip()
+            ]
         else:
-            data = json.load(f)
+            data = _parse_json(f.read(), os.fspath(path))
             records = list(enumerate(data if isinstance(data, list) else [data]))
     if group_col is not None:
         return _group_rows(
@@ -617,6 +681,7 @@ def load_conll(
     column as the token and the last as the label; one column means unlabelled.
     """
     conllu = os.fspath(path).lower().endswith(".conllu")
+    label_set = _label_tuple(label_set)
     out: List[Sequence] = []
     rows: List[Tuple[str, Optional[str]]] = []
 
@@ -631,7 +696,7 @@ def load_conll(
         out.append(as_sequence(items, name, reverse_lines, label_set))
         rows.clear()
 
-    with open(path, encoding="utf-8-sig") as f:
+    with _open_text(path) as f:
         for n, raw in enumerate(f, 1):
             line = raw.strip()
             if not line:
@@ -685,7 +750,7 @@ def load_data(
     returned unchanged.
     """
     _check_sep(sep)
-    allowed = None if label_set is None else tuple(label_set)
+    allowed = _label_tuple(label_set)
 
     def load_file(path: str) -> List[Sequence]:
         ext = os.path.splitext(path)[1].lower()

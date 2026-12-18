@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence as PySequence, Tuple, Union
 
 import numpy as np
-from scipy import sparse
 from scipy.optimize import minimize
 
 from .features import FeatureConfig, FeatureIndex, resize, sequence_features
@@ -255,19 +254,24 @@ class LinearChainCRF:
             weights = [1.0] * len(seq_list)
         elif len(weights) != len(seq_list):
             raise ValueError(f"{len(weights)} weights for {len(seq_list)} sequences")
+        elif not all(0 <= w < np.inf for w in weights):
+            raise ValueError("weights must be finite and not negative")
         merged: Dict[tuple, int] = {}
         uniq: List[Sequence] = []
         wts: List[float] = []
+        repeats: List[int] = []  # min_count counts every occurrence
         for s, w in zip(seq_list, weights):
             if len(s) == 0:
                 continue
             key = (tuple(map(tuple, s.lines)), tuple(s.y or ()), tuple(s.order))
             if key in merged:
                 wts[merged[key]] += w
+                repeats[merged[key]] += 1
             else:
                 merged[key] = len(uniq)
                 uniq.append(s)
                 wts.append(float(w))
+                repeats.append(1)
         seq_list, weight_arr = uniq, np.array(wts)
         labs = sorted({y for s in seq_list for y in (s.y or []) if y is not None})
         if not labs:
@@ -275,10 +279,10 @@ class LinearChainCRF:
         feats = [sequence_features(s, self.cfg) for s in seq_list]
         if update:
             labels = self.labels + [lab for lab in labs if lab not in self.labels]
-            index = self.index.copy().extend(feats)
+            index = self.index.copy().extend(feats, repeats)
         else:
             labels = labs
-            index = FeatureIndex(self.min_count).fit(feats)
+            index = FeatureIndex(self.min_count).fit(feats, repeats)
         sizes = (len(index), len(labels))
         shapes = self._shapes(*sizes)
         if update:
@@ -288,7 +292,7 @@ class LinearChainCRF:
         else:
             center = None
             theta0 = np.zeros(sum(int(np.prod(sh)) for sh in shapes))
-        X = sparse.vstack([index.transform(f) for f in feats]).tocsr()
+        X = index.transform([pos for f in feats for pos in f])
         offsets = np.cumsum([0] + [len(s) for s in seq_list])
         masks = self._masks(seq_list, labels)
         res = minimize(
@@ -350,6 +354,10 @@ class LinearChainCRF:
         seq = as_sequence(seq)
         if self.U is None or self.s is None or self.e is None:
             raise RuntimeError("model must be fitted before scoring")
+        if len(seq) == 0:
+            return 0.0
+        if not set(seq.y or ()) <= {None, *self.labels}:
+            return -np.inf  # a label that the model cannot produce
         em = self._emissions(seq)
         log_z, _, _ = forward_backward(
             em, self.U, self.s, self.e, backend=self.backend

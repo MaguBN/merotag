@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -103,6 +104,12 @@ class MEMM:
             features = config.features
         if solver not in _SOLVERS:
             raise ValueError(f"solver must be one of {_SOLVERS}, got {solver!r}")
+        if class_weight not in (None, "balanced"):
+            raise ValueError(
+                f"class_weight must be 'balanced' or None, got {class_weight!r}"
+            )
+        if not 0 <= prob_floor <= 1:
+            raise ValueError(f"prob_floor must be between 0 and 1, got {prob_floor}")
         self.C = float(C)
         self.max_iter = int(max_iter)
         self.class_weight = class_weight
@@ -154,8 +161,11 @@ class MEMM:
             class_weight=self.class_weight,
             solver=self.solver,
         )
-        classifier.fit(X, targets)
-        coef, intercept = classifier.coef_, classifier.intercept_
+        if len(labels) == 1:  # nothing to learn, and scikit-learn needs two labels
+            coef, intercept = np.zeros((1, X.shape[1])), np.zeros(1)
+        else:
+            classifier.fit(X, targets)
+            coef, intercept = classifier.coef_, classifier.intercept_
         if len(labels) == 2:  # scikit-learn stores only the second label
             coef = np.vstack([np.zeros_like(coef), coef])
             intercept = np.array([0.0, intercept[0]])
@@ -285,7 +295,7 @@ class MEMM:
             self.P[:n_labels],
             self.P[n_labels],
             np.zeros(n_labels),
-            float(np.log(self.prob_floor)),
+            math.log(self.prob_floor) if self.prob_floor > 0 else -math.inf,
             self.backend,
         )
         return [self.labels[k] for k in path]

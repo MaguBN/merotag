@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -32,6 +32,9 @@ include-package-data = false  # the C source is only in the sdist
 [tool.setuptools.packages.find]
 where = ["src"]
 namespaces = false
+
+[tool.setuptools.package-data]
+tn_seq_label = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

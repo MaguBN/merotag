@@ -1,0 +1,158 @@
+"""Tests for invalid input: it must give a clear error instead of a wrong result."""
+import numpy as np
+import pytest
+
+from tn_seq_label import (
+    HMM,
+    MEMM,
+    AnnotationError,
+    FeatureConfig,
+    LinearChainCRF,
+    Sequence,
+    load_ann_dir,
+    load_conll,
+    load_csv,
+    load_data,
+    load_json,
+    parse_ann_text,
+)
+
+X = [["the", "dog"], ["a", "cat"]]
+Y = [["DET", "NOUN"], ["DET", "NOUN"]]
+
+
+def _write(path, text, encoding="utf-8"):
+    path.write_bytes(text.encode(encoding))
+    return path
+
+
+def test_sequence_layout_is_checked():
+    with pytest.raises(TypeError, match="list of token lists"):
+        Sequence(["the", "dog"])
+    with pytest.raises(ValueError, match="same layout"):
+        Sequence([["the", "dog"]], [["DET"]])
+    with pytest.raises(ValueError, match="same layout"):
+        Sequence([["the"], ["dog"]], [["DET", "NOUN"]])
+
+
+def test_token_before_the_separator_is_required():
+    with pytest.raises(AnnotationError, match="missing token before ::"):
+        parse_ann_text("::DET dog::NOUN")
+
+
+def test_csv_text_with_an_unquoted_delimiter(tmp_path):
+    path = _write(tmp_path / "a.csv", "id,text,labels\n1,hello, world,A B\n")
+    with pytest.raises(ValueError, match="line 2: more cells than columns"):
+        load_data(path)
+    _write(path, 'text,labels,,\n"hello, world",A B,,\n')  # empty cells are ignored
+    assert load_data(path)[0].tokens == ["hello,", "world"]
+
+
+def test_quotation_mark_tokens_in_tsv(tmp_path):
+    header = "sentence\ttoken\tlabel\n"
+    options = {"group_col": "sentence", "text_col": "token", "label_col": "label"}
+    path = _write(tmp_path / "a.tsv", header + '1\t"\tP\n1\tdog\tN\n1\t"\tP\n')
+    with pytest.raises(AnnotationError, match="contains a line break"):
+        load_data(path, **options)
+    _write(path, header + '1\t""""\tP\n1\tdog\tN\n')
+    assert load_data(path, **options)[0].tokens == ['"', "dog"]
+
+
+def test_unknown_labels_in_a_csv_json_list(tmp_path):
+    path = _write(tmp_path / "a.csv", 'text,labels\nthe dog,"[""DET"", null]"\n')
+    assert load_data(path)[0].y == ["DET", None]
+
+
+@pytest.mark.parametrize("ext", ["txt", "ann", "csv", "json", "jsonl", "conll", "conllu"])
+def test_files_must_be_utf8(tmp_path, ext):
+    path = _write(tmp_path / f"a.{ext}", "text\ncafé\n", "latin-1")
+    with pytest.raises(ValueError, match=rf"a\.{ext}: the file is not UTF-8"):
+        load_data(path)
+
+
+def test_json_errors_name_the_file_and_line(tmp_path):
+    path = _write(tmp_path / "a.jsonl", '{"tokens": ["the"]}\n\n{"tokens": \n')
+    with pytest.raises(ValueError, match=r"a\.jsonl:3: invalid JSON"):
+        load_data(path)
+    with pytest.raises(ValueError, match=r"b\.json: invalid JSON"):
+        load_data(_write(tmp_path / "b.json", "[1, 2"))
+
+
+def test_label_set_may_be_an_iterator_but_not_text(tmp_path):
+    files = {
+        load_csv: ("a.csv", "text,labels\nthe,DET\ndog,NOUN\n"),
+        load_json: ("a.jsonl", '[["the", "DET"]]\n[["dog", "NOUN"]]\n'),
+        load_conll: ("a.conll", "the DET\n\ndog NOUN\n"),
+    }
+    for load, (name, text) in files.items():
+        path = _write(tmp_path / name, text)
+        assert len(load(path, label_set=iter(["DET", "NOUN"]))) == 2
+        with pytest.raises(TypeError, match="label_set"):
+            load(path, label_set="DET")
+        with pytest.raises(AnnotationError, match="invalid label 'NOUN'"):
+            load(path, label_set={"DET"})
+    for name in ("a.ann", "b.ann"):
+        _write(tmp_path / name, "the::DET dog::NOUN\n")
+    assert len(load_ann_dir(tmp_path, label_set=iter(["DET", "NOUN"]))) == 2
+
+
+@pytest.mark.parametrize(
+    "options", [{"window": -1}, {"affixes": (0,)}, {"word_tracking": "("}]
+)
+def test_invalid_feature_options(options):
+    with pytest.raises(ValueError):
+        FeatureConfig(**options)
+
+
+def test_affixes_are_stored_as_a_tuple():
+    cfg = FeatureConfig(affixes=[1, 4])
+    assert cfg.affixes == (1, 4) and FeatureConfig.from_dict(cfg.to_dict()) == cfg
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"class_weight": "equal"}, {"prob_floor": -0.1}, {"prob_floor": 1.5}, {"solver": "x"}],
+)
+def test_invalid_memm_options(options):
+    with pytest.raises(ValueError, match=next(iter(options))):
+        MEMM(**options)
+
+
+@pytest.mark.filterwarnings("error")
+def test_memm_without_a_probability_floor():
+    assert MEMM(prob_floor=0).fit(X, Y).predict(X) == Y
+
+
+@pytest.mark.parametrize("model_cls", [HMM, MEMM, LinearChainCRF])
+def test_training_with_one_label(model_cls):
+    model = model_cls().fit([["a", "b"], ["c"]], [["X", "X"], ["X"]])
+    assert model.predict([["a", "new"], []]) == [["X", "X"], []]
+    model.update(X, Y)
+    assert sorted(model.labels) == ["DET", "NOUN", "X"]
+
+
+@pytest.mark.parametrize("weights", [[1.0, -1.0], [1.0, np.nan], [np.inf, 1.0]])
+def test_invalid_crf_weights(weights):
+    with pytest.raises(ValueError, match="weights must be finite"):
+        LinearChainCRF().fit(X, Y, weights=weights)
+
+
+def test_crf_min_count_counts_repeated_sequences():
+    repeated = [["the", "dog"]] * 3, [["DET", "NOUN"]] * 3
+    models = [cls(min_count=3).fit(*repeated) for cls in (MEMM, LinearChainCRF)]
+    assert "w=dog" in models[0].index.attr2id
+    assert models[0].index.attr2id == models[1].index.attr2id
+
+
+def test_crf_log_likelihood_limits():
+    crf = LinearChainCRF().fit(X, Y)
+    assert crf.log_likelihood([]) == 0.0
+    assert crf.log_likelihood(["the", "dog"]) == pytest.approx(0.0, abs=1e-12)
+    assert crf.log_likelihood([("the", "DET"), ("dog", "VERB")]) == -np.inf
+    assert crf.log_likelihood([("the", "DET"), ("dog", None)]) < 0.0
+
+
+def test_lines_without_tokens():
+    seq = Sequence([["the", "dog"], [], ["it"]], [["DET", "NOUN"], [], ["PRON"]])
+    for model_cls in (HMM, MEMM, LinearChainCRF):
+        assert len(model_cls().fit([seq]).predict([seq])[0]) == 3
