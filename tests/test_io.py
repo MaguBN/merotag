@@ -10,7 +10,7 @@ from tn_seq_label import (
     parse_ann_text,
 )
 
-TAINT_LABELS = ("taint", "ntaint", "san", "und")
+POS_LABELS = ("DET", "NOUN", "VERB", "PRON")
 
 
 def test_parse_reverse_and_custom_label_set():
@@ -22,52 +22,52 @@ def test_parse_reverse_and_custom_label_set():
 
 
 def test_natural_predictions_restores_original_order():
-    seq = parse_ann_text("a::und b::taint c::san\nd::ntaint e::und", reverse_lines=True)
-    assert seq.tokens == ["c", "b", "a", "e", "d"]
-    restored = natural_predictions(seq, ["san", "taint", "und", "und", "ntaint"])
-    assert restored == ["und", "taint", "san", "ntaint", "und"]
+    seq = parse_ann_text("the::DET dog::NOUN barks::VERB\nit::PRON runs::VERB", reverse_lines=True)
+    assert seq.tokens == ["barks", "dog", "the", "runs", "it"]
+    restored = natural_predictions(seq, ["VERB", "NOUN", "DET", "VERB", "PRON"])
+    assert restored == ["DET", "NOUN", "VERB", "PRON", "VERB"]
     with pytest.raises(ValueError):
-        natural_predictions(seq, ["san"])
+        natural_predictions(seq, ["VERB"])
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        "var::taint GET::tainted",
-        "var::taint GET::?",
-        "var::taint GET::",
-        "var::taint GET",
-        "var::ta?int GET::taint",
+        "the::DET dog::NOUNS",
+        "the::DET dog::?",
+        "the::DET dog::",
+        "the::DET dog",
+        "the::D?ET dog::NOUN",
     ],
 )
 def test_invalid_labels_raise(text):
     with pytest.raises(AnnotationError):
-        parse_ann_text(text, name="f.ann", label_set=TAINT_LABELS)
+        parse_ann_text(text, name="f.ann", label_set=POS_LABELS)
 
 
 def test_invalid_label_error_message():
     with pytest.raises(
         AnnotationError,
-        match=r"f\.ann:2: token 'GET::bad'.*'bad'.*expected",
+        match=r"f\.ann:2: token 'dog::bad'.*'bad'.*expected",
     ):
-        parse_ann_text("var::taint\nGET::bad", name="f.ann", label_set=TAINT_LABELS)
+        parse_ann_text("the::DET\ndog::bad", name="f.ann", label_set=POS_LABELS)
 
 
 def test_legacy_trailing_question_mark_stripped_with_warning():
     with pytest.warns(UserWarning, match="legacy trailing"):
         s = parse_ann_text(
-            "var::taint? GET::taint\necho::und var::ntaint?",
-            label_set=TAINT_LABELS,
+            "the::DET? dog::NOUN\nit::PRON runs::VERB?",
+            label_set=POS_LABELS,
         )
-    assert s.y == ["taint", "taint", "und", "ntaint"]
+    assert s.y == ["DET", "NOUN", "PRON", "VERB"]
 
 
 def test_ann_file_and_dir_loaders(tmp_path):
     unlabelled = tmp_path / "plain.ann"
-    unlabelled.write_text("var GET\n", encoding="utf-8")
+    unlabelled.write_text("the dog\n", encoding="utf-8")
     with pytest.raises(AnnotationError):
         load_ann_file(str(unlabelled))
-    assert parse_ann_text("var GET").labels is None
+    assert parse_ann_text("the dog").labels is None
 
     ann_dir = tmp_path / "ann"
     ann_dir.mkdir()
@@ -87,17 +87,17 @@ def test_ann_file_and_dir_loaders(tmp_path):
 def test_csv_loader(tmp_path):
     p = tmp_path / "data.csv"
     p.write_text(
-        'id,il_code,labels\n'
-        '1,"var1 GET\necho var1","taint taint\nund taint"\n'
-        '2,"var1 POST",\n',
+        'id,sentence,labels\n'
+        '1,"the dog\nit runs","DET NOUN\nPRON VERB"\n'
+        '2,"a cat",\n',
         encoding="utf-8",
     )
-    seqs = load_csv(str(p), code_col="il_code", label_set=TAINT_LABELS)
-    assert seqs[0].tokens == ["var1", "GET", "echo", "var1"]
-    assert seqs[0].y == ["taint", "taint", "und", "taint"]
+    seqs = load_csv(str(p), code_col="sentence", label_set=POS_LABELS)
+    assert seqs[0].tokens == ["the", "dog", "it", "runs"]
+    assert seqs[0].y == ["DET", "NOUN", "PRON", "VERB"]
     assert seqs[1].labels is None
 
     bad = tmp_path / "bad.csv"
-    bad.write_text('id,il_code,labels\n1,"var1 GET","taint ?"\n', encoding="utf-8")
+    bad.write_text('id,sentence,labels\n1,"the dog","DET ?"\n', encoding="utf-8")
     with pytest.raises(AnnotationError):
-        load_csv(str(bad), code_col="il_code", label_set=TAINT_LABELS)
+        load_csv(str(bad), code_col="sentence", label_set=POS_LABELS)
