@@ -256,7 +256,10 @@ class FeatureIndex:
         return self.extend(feat_lists)
 
     def extend(self, feat_lists: Iterable[List[List[str]]]) -> "FeatureIndex":
-        """Add new attributes after the existing ones, which keep their indices."""
+        """Add new attributes after the existing ones, which keep their indices.
+
+        ``min_count`` applies to the counts in ``feat_lists`` only.
+        """
         counts: Dict[str, int] = {}
         for fl in feat_lists:
             for pos in fl:
@@ -268,6 +271,12 @@ class FeatureIndex:
         for a in new:
             self.attr2id[a] = len(self.attr2id)
         return self
+
+    def copy(self) -> "FeatureIndex":
+        """Return an independent copy."""
+        index = FeatureIndex(self.min_count)
+        index.attr2id = dict(self.attr2id)
+        return index
 
     def __len__(self) -> int:
         return len(self.attr2id)

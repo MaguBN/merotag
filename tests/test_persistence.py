@@ -7,6 +7,7 @@ from scipy import sparse
 from scipy.optimize import check_grad
 
 from tn_seq_label import HMM, MEMM, FeatureConfig, LinearChainCRF, load_data
+from tn_seq_label import crf as crf_module, memm as memm_module
 
 MODELS = [HMM, MEMM, LinearChainCRF]
 EXTENSIONS = ["json", "npz", "safetensors"]
@@ -138,6 +139,52 @@ def test_failed_update_keeps_the_model(model_cls):
     with pytest.raises(ValueError, match="no labelled tokens"):
         model.update([["the", "dog"]])
     _assert_same_state(model, before)
+
+
+@pytest.mark.parametrize(
+    "model_cls, method",
+    [(MEMM, "update"), (LinearChainCRF, "update"), (LinearChainCRF, "fit")],
+)
+def test_interrupted_training_keeps_the_model(monkeypatch, model_cls, method):
+    model, before = model_cls().fit(X, Y), model_cls().fit(X, Y)
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    for module in (crf_module, memm_module):
+        monkeypatch.setattr(module, "minimize", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        getattr(model, method)(NEW_X, NEW_Y)
+    _assert_same_state(model, before)
+    assert model.predict(PROBE) == before.predict(PROBE)
+
+
+@pytest.mark.parametrize("method", ["fit", "update"])
+@pytest.mark.parametrize(
+    "model_cls, name, value",
+    [(HMM, "alpha", 0.0), (MEMM, "C", 0.0), (MEMM, "C", -1.0), (LinearChainCRF, "c2", -1.0)],
+)
+def test_invalid_regularisation_keeps_the_model(model_cls, name, value, method):
+    model, before = model_cls().fit(X, Y), model_cls().fit(X, Y)
+    valid = getattr(model, name)
+    setattr(model, name, value)
+    with pytest.raises(ValueError, match=f"{name} must"):
+        getattr(model, method)(NEW_X, NEW_Y)
+    setattr(model, name, valid)
+    _assert_same_state(model, before)
+    assert model.predict(PROBE) == before.predict(PROBE)
+
+
+@pytest.mark.parametrize("model_cls", [MEMM, LinearChainCRF])
+def test_update_applies_min_count_to_the_new_data_only(model_cls):
+    tokens, labels = [["the", "dog"], ["the", "cat"]], [["DET", "NOUN"]] * 2
+    options = {"min_count": 2, "features": FeatureConfig(identity_only=True)}
+    model = model_cls(**options).fit(tokens, labels)
+    known = set(model.index.attr2id)
+    model.update([["the", "dog"]], [["DET", "NOUN"]])  # "dog" occurs once more
+    assert set(model.index.attr2id) == known
+    model.update([["the", "dog"], ["a", "dog"]], [["DET", "NOUN"]] * 2)
+    assert set(model.index.attr2id) - known == {"w=dog"}
 
 
 def test_wrong_files_are_rejected(tmp_path):

@@ -190,14 +190,17 @@ class LinearChainCRF:
             features=self.cfg,
         )
 
-    def _shapes(self) -> List[Tuple[int, ...]]:
-        n_attrs, n_labels = len(self.index), len(self.labels)
+    @staticmethod
+    def _shapes(n_attrs: int, n_labels: int) -> List[Tuple[int, ...]]:
+        """Return the shapes of W, U, s, and e."""
         return [(n_attrs, n_labels), (n_labels, n_labels), (n_labels,), (n_labels,)]
 
-    def _unpack(self, theta: np.ndarray) -> List[np.ndarray]:
+    def _unpack(
+        self, theta: np.ndarray, n_attrs: int, n_labels: int
+    ) -> List[np.ndarray]:
         out: List[np.ndarray] = []
         k = 0
-        for sh in self._shapes():
+        for sh in self._shapes(n_attrs, n_labels):
             n = int(np.prod(sh))
             out.append(theta[k : k + n].reshape(sh))
             k += n
@@ -209,12 +212,13 @@ class LinearChainCRF:
     def _featurise(self, seqs: List[Sequence]) -> List[List[List[str]]]:
         return [sequence_features(s, self.cfg) for s in seqs]
 
-    def _masks(self, seqs: List[Sequence]) -> List[np.ndarray]:
-        lab2id = {lab: k for k, lab in enumerate(self.labels)}
+    @staticmethod
+    def _masks(seqs: List[Sequence], labels: List[str]) -> List[np.ndarray]:
+        lab2id = {lab: k for k, lab in enumerate(labels)}
         masks: List[np.ndarray] = []
         for s in seqs:
             ys = s.y or [None] * len(s)
-            m = np.ones((len(ys), len(self.labels)), dtype=bool)
+            m = np.ones((len(ys), len(labels)), dtype=bool)
             for t, y in enumerate(ys):
                 if y is not None and y in lab2id:
                     m[t] = False
@@ -227,7 +231,7 @@ class LinearChainCRF:
 
         The penalty applies to the distance from ``center`` (zero by default).
         """
-        W, U, s, e = self._unpack(theta)
+        W, U, s, e = self._unpack(theta, X.shape[1], masks[0].shape[1])
         E = np.asarray(X @ W)
         gE, gU = np.zeros_like(E), np.zeros_like(U)
         gs, ge = np.zeros_like(s), np.zeros_like(e)
@@ -285,7 +289,8 @@ class LinearChainCRF:
         """Train with L-BFGS-B (merges identical sequences into weighted entries).
 
         ``data``, ``y``, and ``load_options`` are passed to ``load_data``.
-        ``weights`` has one value per loaded sequence.
+        ``weights`` has one value per loaded sequence. If training fails, the
+        model is unchanged.
         """
         seqs = load_data(data, y, sep=sep, **load_options)
         return self._train(seqs, weights, update=False)
@@ -303,7 +308,8 @@ class LinearChainCRF:
 
         The L2 penalty applies to the change from the current parameters, so a
         larger ``c2`` keeps the model closer to them. New labels and attributes
-        are added. Parameters are the same as for ``fit``.
+        are added. Parameters are the same as for ``fit``. If training fails, the
+        model is unchanged.
         """
         if self.W is None:
             raise RuntimeError("model must be fitted before it is updated")
@@ -316,6 +322,8 @@ class LinearChainCRF:
         weights: Optional[PySequence[float]],
         update: bool,
     ) -> "LinearChainCRF":
+        if not self.c2 >= 0:
+            raise ValueError(f"c2 must not be negative, got {self.c2}")
         if weights is None:
             weights = [1.0] * len(seq_list)
         elif len(weights) != len(seq_list):
@@ -339,21 +347,23 @@ class LinearChainCRF:
             raise ValueError("no labelled tokens in training data")
         feats = [sequence_features(s, self.cfg) for s in seq_list]
         if update:
-            previous = (self.W, self.U, self.s, self.e)
-            self.labels = self.labels + [lab for lab in labs if lab not in self.labels]
-            self.index.extend(feats)
-            theta0 = self._pack(
-                *(resize(a, shape) for a, shape in zip(previous, self._shapes()))
-            )
-            center = theta0
+            labels = self.labels + [lab for lab in labs if lab not in self.labels]
+            index = self.index.copy().extend(feats)
         else:
-            self.labels = labs
-            self.index = FeatureIndex(self.min_count).fit(feats)
-            theta0 = np.zeros(sum(int(np.prod(sh)) for sh in self._shapes()))
+            labels = labs
+            index = FeatureIndex(self.min_count).fit(feats)
+        sizes = (len(index), len(labels))
+        shapes = self._shapes(*sizes)
+        if update:
+            previous = (self.W, self.U, self.s, self.e)
+            center = self._pack(*(resize(a, sh) for a, sh in zip(previous, shapes)))
+            theta0 = center
+        else:
             center = None
-        X = sparse.vstack([self.index.transform(f) for f in feats]).tocsr()
+            theta0 = np.zeros(sum(int(np.prod(sh)) for sh in shapes))
+        X = sparse.vstack([index.transform(f) for f in feats]).tocsr()
         offsets = np.cumsum([0] + [len(s) for s in seq_list])
-        masks = self._masks(seq_list)
+        masks = self._masks(seq_list, labels)
         res = minimize(
             self._objective,
             theta0,
@@ -365,7 +375,9 @@ class LinearChainCRF:
         self.opt_result = res
         if self.verbose:
             print(f"L-BFGS: {res.nit} it, obj={res.fun:.4f}, {res.message}")
-        self.W, self.U, self.s, self.e = (np.array(a) for a in self._unpack(res.x))
+        arrays = [np.array(a) for a in self._unpack(res.x, *sizes)]
+        self.labels, self.index = labels, index
+        self.W, self.U, self.s, self.e = arrays
         return self
 
     def _emissions(self, seq: Sequence) -> np.ndarray:
@@ -414,7 +426,7 @@ class LinearChainCRF:
             self.U,
             self.s,
             self.e,
-            self._masks([seq])[0],
+            self._masks([seq], self.labels)[0],
         )
         return float(log_zc - log_z)
 
@@ -454,8 +466,9 @@ class LinearChainCRF:
         m = cls(features=FeatureConfig.from_dict(d["features"]), **d["hyper"])
         m.labels = list(d["labels"])
         m.index.attr2id = {a: k for k, a in enumerate(d["attributes"])}
+        shapes = m._shapes(len(m.index), len(m.labels))
         m.W, m.U, m.s, m.e = (
             np.asarray(d[k], dtype=float).reshape(shape)
-            for k, shape in zip(("W", "U", "s", "e"), m._shapes())
+            for k, shape in zip(("W", "U", "s", "e"), shapes)
         )
         return m

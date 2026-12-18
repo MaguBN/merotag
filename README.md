@@ -92,7 +92,9 @@ crf.save("crf.npz")
 - `HMM` adds the new counts. The result is the same as training on all the data together.
 - `MEMM` and `LinearChainCRF` start from the current parameters and penalise changes to them. Most of the previous knowledge is kept, but the result differs from training on all the data together. A smaller `C` (`MEMM`) or a larger `c2` (`LinearChainCRF`) keeps the model closer to the previous one.
 
-New labels and words are added in all models.
+New labels and words are added in all models. With `min_count` above 1, `MEMM` and `LinearChainCRF` count features in the new data only, so a small update can leave out new words.
+
+If `fit` or `update` fails or is interrupted, the model is unchanged.
 
 ### MEMM and CRF features
 

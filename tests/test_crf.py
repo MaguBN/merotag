@@ -101,7 +101,7 @@ def _prepared(model, seqs):
     model.index = model.index.__class__(1).fit(feats)
     X = sparse.vstack([model.index.transform(f) for f in feats]).tocsr()
     offsets = np.cumsum([0] + [len(s) for s in seqs])
-    masks = model._masks(seqs)
+    masks = model._masks(seqs, model.labels)
     return X, offsets, masks
 
 
@@ -138,10 +138,11 @@ def test_fully_labelled_objective_matches_constrained_forward_backward(monkeypat
     model = LinearChainCRF(c2=0.0, features=FeatureConfig(identity_only=True))
     X, offsets, masks = _prepared(model, seqs)
     weights = np.arange(1.0, len(seqs) + 1)
-    n = sum(int(np.prod(shape)) for shape in model._shapes())
+    sizes = (len(model.index), len(model.labels))
+    n = sum(int(np.prod(shape)) for shape in model._shapes(*sizes))
     theta = np.random.default_rng(2).normal(size=n)
 
-    W, U, s, e = model._unpack(theta)
+    W, U, s, e = model._unpack(theta, *sizes)
     E = X @ W
     expected, gE, gU = 0.0, np.zeros_like(E), np.zeros_like(U)
     for k, (mask, w) in enumerate(zip(masks, weights)):

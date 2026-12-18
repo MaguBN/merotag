@@ -67,7 +67,8 @@ class HMM:
         Tokens with an unknown label, and the transitions next to them, are not
         counted.
 
-        ``data``, ``y``, and ``load_options`` are passed to ``load_data``.
+        ``data``, ``y``, and ``load_options`` are passed to ``load_data``. If
+        training fails, the model is unchanged.
         """
         seqs = load_data(data, y, sep=sep, **load_options)
         return self._count(seqs, Counter(), defaultdict(Counter), defaultdict(Counter))
@@ -82,7 +83,8 @@ class HMM:
     ) -> "HMM":
         """Continue training: add the counts of new data to the fitted model.
 
-        The result is the same as fitting on the old and new data together.
+        The result is the same as fitting on the old and new data together. If
+        training fails, the model is unchanged.
         """
         if self.start_counts is None or self.trans_counts is None or self.emit is None:
             raise RuntimeError("model must be fitted before it is updated")
@@ -119,33 +121,39 @@ class HMM:
                 prev = st
         if not labelled:
             raise ValueError("no labelled tokens in training data")
-        self.start_counts, self.trans_counts, self.emit = start, trans, emit
-        self._estimate()
+        self._estimate(start, trans, emit)
         return self
 
-    def _estimate(self) -> None:
-        """Compute smoothed log-probabilities from the counts."""
+    def _estimate(
+        self, start: Counter, trans: Dict[str, Counter], emit: Dict[str, Counter]
+    ) -> None:
+        """Compute smoothed log-probabilities and store them with the counts."""
         a_smooth = self.alpha
-        start, trans, emit = self.start_counts, self.trans_counts, self.emit
+        if not a_smooth > 0:
+            raise ValueError(f"alpha must be positive, got {a_smooth}")
         cnt = {a: sum(c.values()) for a, c in emit.items() if c}
-        self.labels = sorted(cnt)
-        labels = self.labels
+        labels = sorted(cnt)
         vocab_size = len(set().union(*emit.values())) + 1  # +1 for unseen tokens
         total_start = sum(start.values())
 
-        self.start = np.log([
+        log_start = np.log([
             (start[a] + a_smooth) / (total_start + a_smooth * len(labels))
             for a in labels
         ])
-        self.trans = np.log([
+        log_trans = np.log([
             [
                 (trans[a][b] + a_smooth) / (sum(trans[a].values()) + a_smooth * len(labels))
                 for b in labels
             ]
             for a in labels
         ])
-        self.den = [cnt[a] + a_smooth * vocab_size for a in labels]
-        self.unk = [math.log(a_smooth / self.den[k]) for k in range(len(labels))]
+        den = [cnt[a] + a_smooth * vocab_size for a in labels]
+        unk = [math.log(a_smooth / d) for d in den]
+
+        self.start_counts, self.trans_counts, self.emit = start, trans, emit
+        self.labels = labels
+        self.start, self.trans = log_start, log_trans
+        self.den, self.unk = den, unk
         self._emissions = {}
 
     def _emission(self, obs: str) -> np.ndarray:
@@ -242,12 +250,11 @@ class HMM:
         start = np.asarray(d["start_counts"]).tolist()
         trans = np.asarray(d["transition_counts"]).tolist()
         columns = ("emission_tokens", "emission_labels", "emission_counts")
-        model.start_counts = Counter(dict(zip(labels, start)))
-        model.trans_counts = defaultdict(
+        trans_counts = defaultdict(
             Counter, {a: Counter(dict(zip(labels, row))) for a, row in zip(labels, trans)}
         )
-        model.emit = defaultdict(Counter)
+        emit: Dict[str, Counter] = defaultdict(Counter)
         for tok, lab, count in zip(*(np.asarray(d[c]).tolist() for c in columns)):
-            model.emit[labels[lab]][vocabulary[tok]] = count
-        model._estimate()
+            emit[labels[lab]][vocabulary[tok]] = count
+        model._estimate(Counter(dict(zip(labels, start))), trans_counts, emit)
         return model

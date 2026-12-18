@@ -21,13 +21,17 @@ _FORMAT = "tn-seq-label-memm/1"
 _SOLVERS = ("lbfgs", "newton-cg", "sag", "saga")
 
 
+def _check_C(C: float) -> None:
+    if not C > 0:
+        raise ValueError(f"C must be positive, got {C}")
+
+
 def _regularisation(C: float) -> Dict[str, float]:
     """Return the ``LogisticRegression`` argument equivalent to ``C``.
 
     scikit-learn 1.10 replaced ``C`` with ``alpha = 1 / C``.
     """
-    if not C > 0:
-        raise ValueError(f"C must be positive, got {C}")
+    _check_C(C)
     if "alpha" in inspect.signature(LogisticRegression).parameters:
         return {"alpha": 1.0 / C}
     return {"C": C}
@@ -168,19 +172,21 @@ class MEMM:
 
         The L2 penalty applies to the change from the current parameters, so a
         smaller ``C`` keeps the model closer to them. New labels and attributes
-        are added. Parameters are the same as for ``fit``.
+        are added. Parameters are the same as for ``fit``. If training fails, the
+        model is unchanged.
         """
         if self.W is None or self.P is None or self.b is None:
             raise RuntimeError("model must be fitted before it is updated")
+        _check_C(self.C)
         seqs = self._labelled(load_data(data, y, sep=sep, **load_options))
         n_old = len(self.labels)
         found = sorted({lab for s in seqs for lab in s.y if lab is not None})
         labels = self.labels + [lab for lab in found if lab not in self.labels]
         feats, previous, targets = self._examples(seqs, labels)
-        self.index.extend([feats])
-        X = sparse.hstack([self.index.transform(feats), previous]).tocsr()
+        index = self.index.copy().extend([feats])
+        X = sparse.hstack([index.transform(feats), previous]).tocsr()
 
-        n_attrs, n_labels = len(self.index), len(labels)
+        n_attrs, n_labels = len(index), len(labels)
         P = resize(self.P[:n_old], (n_labels + 1, n_labels))
         P[n_labels, :n_old] = self.P[n_old]  # the start of sequence stays last
         center = np.vstack([resize(self.W, (n_attrs, n_labels)), P])
@@ -195,6 +201,7 @@ class MEMM:
         )
         coef = result.x.reshape(-1, n_labels)
         self.labels = labels
+        self.index = index
         self.W = coef[:n_attrs].copy()
         self.P = coef[n_attrs:-1].copy()
         self.b = coef[-1].copy()
