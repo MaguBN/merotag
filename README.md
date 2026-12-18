@@ -78,10 +78,10 @@ from tn_seq_label import FeatureConfig
 crf = LinearChainCRF(features=FeatureConfig(word_tracking=True, line_flow=True))
 ```
 
-`track_pattern` is a regular expression for words that name something defined in the sequence, such as variables in source code. With it, `word_tracking` covers only these words and adds the words they were defined from, and `line_flow` adds the role of each token in lines that start with one of them:
+`word_tracking` also accepts a regular expression for words that name something defined in the sequence, such as variables in source code. Only these words are then tracked, with the words they were defined from, and `line_flow` adds the role of each token in lines that start with one of them:
 
 ```python
-features = FeatureConfig(word_tracking=True, line_flow=True, track_pattern=r"var\d+")
+features = FeatureConfig(word_tracking=r"var\d+", line_flow=True)
 crf = LinearChainCRF(features=features)
 ```
 

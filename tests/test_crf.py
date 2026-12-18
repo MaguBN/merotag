@@ -196,9 +196,7 @@ def test_word_tracking_and_line_flow_on_text():
 
 def test_word_tracking_and_line_flow_with_pattern():
     s = Sequence([["var1", "read"], ["var2", "round", "var1_0"], ["print", "var2"]])
-    f = sequence_features(
-        s, FeatureConfig(word_tracking=True, line_flow=True, track_pattern=r"var\d+")
-    )
+    f = sequence_features(s, FeatureConfig(word_tracking=r"var\d+", line_flow=True))
     assert "BOL" in f[2] and "EOL" in f[4] and "first_line" in f[0]
     assert "word_seen=False" in f[0] and "word_src=<NONE>" in f[0]
     assert "word_seen=True" in f[4] and "word_src=read" in f[4]
@@ -222,8 +220,9 @@ def test_optional_features_are_off_by_default():
     assert not any(f.startswith(optional) for pos in sequence_features(s) for f in pos)
 
 
-def test_optional_features_are_saved(tmp_path):
-    cfg = FeatureConfig(word_tracking=True, line_flow=True, track_pattern="it|she")
+@pytest.mark.parametrize("word_tracking", [False, True, "it|she"])
+def test_optional_features_are_saved(tmp_path, word_tracking):
+    cfg = FeatureConfig(word_tracking=word_tracking, line_flow=True)
     path = tmp_path / "crf.json"
     seqs = _toy_sequences()
     model = LinearChainCRF(features=cfg).fit(seqs)

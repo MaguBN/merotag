@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 from scipy import sparse
@@ -52,21 +52,20 @@ class FeatureConfig:
     ``word_tracking`` marks words that occur earlier in the sequence, and
     ``line_flow`` adds the words of earlier lines. Both are off by default.
 
-    ``track_pattern`` is a regular expression, matched at the start of each
-    token, for words that name something defined in the sequence, such as
-    variables in source code (``var\\d+``). With it, ``word_tracking`` covers only
-    these words and adds the words they were defined from, and ``line_flow`` adds
-    the role of each token in lines that start with one of them.
+    ``word_tracking`` is ``True`` for all words, or a regular expression matched
+    at the start of each token. Use an expression for words that name something
+    defined in the sequence, such as variables in source code (``var\\d+``). Only
+    these words are then tracked, with the words they were defined from, and
+    ``line_flow`` adds the role of each token in lines that start with one.
     """
 
     window: int = 2
     affixes: Tuple[int, ...] = (2, 3)
     line_bag: bool = True
     cross_line: bool = True
-    word_tracking: bool = False
+    word_tracking: Union[bool, str] = False
     line_flow: bool = False
     identity_only: bool = False
-    track_pattern: Optional[str] = None
 
     def to_dict(self) -> Dict:
         d = dict(self.__dict__)
@@ -145,7 +144,7 @@ def sequence_features(
     """Return binary attribute names for every position of ``seq``."""
     lines = seq.lines
     n_lines = len(lines)
-    pattern = cfg.track_pattern
+    pattern = (cfg.word_tracking or None) if isinstance(cfg.word_tracking, str) else None
     tracking = cfg.word_tracking and not cfg.identity_only
     seen = _compute_seen(lines, pattern) if tracking else {}
     sources = _compute_sources(lines, pattern) if tracking else {}
