@@ -4,11 +4,11 @@ Traditional NLP models for sequence labelling (**HMM**, **MEMM**, and **Linear-C
 
 ## Models
 
-| Model | Class | Training & Decoding | Persistence |
+| Model | Class | Training & Decoding | Saved parameters |
 | :--- | :--- | :--- | :--- |
-| Hidden Markov Model | `HMM` | Supervised 1st-order counts with add-alpha smoothing; log-space Viterbi | JSON (`save` / `load`) |
-| Maximum Entropy Markov Model | `MEMM` | `DictVectorizer` + `LogisticRegression` (`scikit-learn`); Viterbi over log-probabilities | `joblib` (`save` / `load`) |
-| Conditional Random Field | `LinearChainCRF` | 1st-order linear-chain CRF in NumPy/SciPy; log-space Forward-Backward, L-BFGS-B with L2, Viterbi, marginals | JSON (`save` / `load`) |
+| Hidden Markov Model | `HMM` | Supervised 1st-order counts with add-alpha smoothing; log-space Viterbi | Start, transition, and emission counts |
+| Maximum Entropy Markov Model | `MEMM` | Token features and previous label with `LogisticRegression` (`scikit-learn`); Viterbi over log-probabilities | Attribute weights `W`, previous-label weights `P`, intercept `b` |
+| Conditional Random Field | `LinearChainCRF` | 1st-order linear-chain CRF; Forward-Backward, L-BFGS-B with L2, Viterbi, marginals | Attribute weights `W`, transitions `U`, start `s`, end `e` |
 
 ## Structure
 
@@ -16,17 +16,25 @@ Traditional NLP models for sequence labelling (**HMM**, **MEMM**, and **Linear-C
 src/tn_seq_label/
 ├── __init__.py   # Public package exports
 ├── io.py         # Sequence dataclass, data loading (files, tables, in-memory), label validation
-├── features.py   # Sparse feature extraction (FeatureConfig, FeatureIndex) for CRF
+├── features.py   # Sparse feature extraction (FeatureConfig, FeatureIndex) for MEMM and CRF
+├── persistence.py # Model files (JSON, NumPy, safetensors)
+├── kernels.py    # Forward-Backward and Viterbi in Python, and choice of backend
+├── _c/           # Forward-Backward and Viterbi in C
 ├── hmm.py        # HMM and HMMConfig
 ├── memm.py       # MEMM and MEMMConfig
-└── crf.py        # LinearChainCRF, CRFConfig, Forward-Backward, and Viterbi
+└── crf.py        # LinearChainCRF and CRFConfig
 tests/
 ├── test_io.py    # Parsing, validation, and order restoration tests
 ├── test_load_data.py # Input format, separator, and data source tests
 ├── test_tables.py # DataFrame, array, separate label, and one-token-per-row tests
-├── test_hmm.py   # HMM training, OOV smoothing, and JSON round-trip tests
-├── test_memm.py  # MEMM training, sparse mode, and joblib round-trip tests
-└── test_crf.py   # Brute-force FB/Viterbi checks, finite-difference gradients, and JSON round-trip tests
+├── test_persistence.py # Model file and continued training tests
+├── test_kernels.py # C and Python comparison and C speed tests
+├── test_hmm.py   # HMM training, OOV smoothing, and round-trip tests
+├── test_memm.py  # MEMM training, features, brute-force Viterbi, and round-trip tests
+└── test_crf.py   # Brute-force FB/Viterbi checks, finite-difference gradients, and round-trip tests
+benchmarks/
+└── backends.py   # C and Python timings
+setup.py          # Compiles the C code
 ```
 
 ## Installation
@@ -34,6 +42,8 @@ tests/
 ```bash
 pip install -e ".[dev]"
 ```
+
+The installation compiles the C code. Without a C compiler, the package is installed with Python only. Run the command again after changing a file in `_c/`.
 
 ## Usage (Train, Save, Execute)
 
@@ -54,8 +64,8 @@ hmm_preds = HMM.load("hmm.json").predict_one(sample)
 
 # MEMM
 memm = MEMM(C=1.0).fit(train)
-memm.save("memm.joblib")
-memm_preds = MEMM.load("memm.joblib").predict_one(sample)
+memm.save("memm.json")
+memm_preds = MEMM.load("memm.json").predict_one(sample)
 
 # Linear-Chain CRF
 crf = LinearChainCRF(c2=1.0).fit(train)
@@ -65,9 +75,54 @@ crf_preds = crf_loaded.predict_one(sample)
 crf_marginals = crf_loaded.marginals(sample)
 ```
 
-### Optional CRF features
+### Model files
 
-Two feature groups are off by default:
+`save` and `load` choose the format from the file extension:
+
+| Extension | Use |
+| :--- | :--- |
+| `.json` | Readable text; the largest files |
+| `.npz` | Compressed NumPy arrays |
+| `.safetensors` | Fastest to save and load; requires `pip install "tn-seq-label[safetensors]"` |
+
+All formats hold the same parameters and do not execute code when loaded.
+
+### Continue training
+
+`update` trains a fitted or loaded model on new data:
+
+```python
+crf = LinearChainCRF.load("crf.json")
+crf.update([[("old", "ADJ"), ("dog", "NOUN")]])
+crf.save("crf.npz")
+```
+
+- `HMM` adds the new counts. The result is the same as training on all the data together.
+- `MEMM` and `LinearChainCRF` start from the current parameters and penalise changes to them. Most of the previous knowledge is kept, but the result differs from training on all the data together. A smaller `C` (`MEMM`) or a larger `c2` (`LinearChainCRF`) keeps the model closer to the previous one.
+
+New labels and words are added in all models. With `min_count` above 1, `MEMM` and `LinearChainCRF` count features in the new data only, so a small update can leave out new words.
+
+If `fit` or `update` fails or is interrupted, the model is unchanged.
+
+### C and Python backends
+
+Forward-Backward (CRF training and marginals) and Viterbi (prediction in all models) are written in C and in Python. The `backend` option of each model and of `load` chooses one:
+
+- `"auto"` (default): C if it is compiled, otherwise Python.
+- `"c"`: C, or an error if it is not compiled.
+- `"python"`: Python.
+
+```python
+crf = LinearChainCRF(backend="python")
+crf = LinearChainCRF.load("crf.json", backend="auto")
+print(crf.backend)  # the backend in use: "c" or "python"
+```
+
+Model files do not depend on the backend. `python benchmarks/backends.py` compares the speed of both.
+
+### MEMM and CRF features
+
+`MEMM` and `LinearChainCRF` use the same token features, set with `FeatureConfig`. `FeatureConfig(identity_only=True)` uses only the token itself, which trains faster. Two feature groups are off by default:
 
 - `word_tracking`: marks words that occur earlier in the sequence.
 - `line_flow`: adds the words of earlier lines. It has no effect on single-line sequences.
@@ -75,7 +130,9 @@ Two feature groups are off by default:
 ```python
 from tn_seq_label import FeatureConfig
 
-crf = LinearChainCRF(features=FeatureConfig(word_tracking=True, line_flow=True))
+features = FeatureConfig(word_tracking=True, line_flow=True)
+memm = MEMM(features=features)
+crf = LinearChainCRF(features=features)
 ```
 
 `word_tracking` also accepts a regular expression for words that name something defined in the sequence, such as variables in source code. Only these words are then tracked, with the words they were defined from, and `line_flow` adds the role of each token in lines that start with one of them:
@@ -84,8 +141,6 @@ crf = LinearChainCRF(features=FeatureConfig(word_tracking=True, line_flow=True))
 features = FeatureConfig(word_tracking=r"var\d+", line_flow=True)
 crf = LinearChainCRF(features=features)
 ```
-
-Only load `joblib` files from trusted sources: loading one can execute code.
 
 ## Input Data
 
@@ -137,9 +192,17 @@ model = HMM().fit(df, group_col="sentence_id", text_col="token", label_col="labe
 ```
 
 - Cells may hold text or lists. A `tokens` column is used before `text`.
-- Missing labels are read as unknown. `HMM` requires every token of a labelled sequence to have a label.
+- Missing labels are read as unknown (see below).
 - Integer labels in a `Dataset` are converted to the names it declares. Elsewhere they are converted to text.
 - NumPy arrays and series of strings are read as lists. Numeric matrices and tensors are not supported.
+
+### Unknown labels
+
+Training data may contain tokens with an unknown label (`None` or a missing value):
+
+- `HMM` does not count these tokens or the transitions next to them.
+- `MEMM` skips these tokens and trains the token after them without a previous label.
+- `LinearChainCRF` sums over all possible labels for these tokens.
 
 ### Options
 

@@ -1,4 +1,7 @@
 """Tests for supervised HMM training, decoding, and JSON persistence."""
+import math
+
+import numpy as np
 import pytest
 
 from tn_seq_label import HMM, HMMConfig, Sequence, parse_ann_text
@@ -44,3 +47,33 @@ def test_hmm_errors_on_empty_or_unfitted():
         model.predict_one(parse_ann_text("the dog"))
     with pytest.raises(ValueError):
         model.fit([parse_ann_text("the dog")])
+
+
+def test_hmm_cached_emissions_match_counts_and_reset_on_fit():
+    seqs = _toy_sequences()
+    model = HMM(alpha=0.5).fit(seqs)
+    model.predict([["the", "unseen", "cat"]])
+    assert set(model._emissions) == {"the", "cat"}
+    for obs in ("the", "cat", "unseen"):
+        expected = [
+            math.log((model.emit[a][obs] + 0.5) / den)
+            for a, den in zip(model.labels, model.den)
+        ]
+        assert model._emission(obs).tolist() == expected
+    model.fit(seqs[:1])
+    assert model._emissions == {}
+
+
+def test_hmm_skips_unknown_labels():
+    tokens = [["the", "dog", "barks", "it"], ["unseen", "cat"]]
+    labels = [["DET", None, "VERB", "PRON"], [None, "NOUN"]]
+    model = HMM(alpha=1.0).fit(tokens, labels)
+    assert model.labels == ["DET", "NOUN", "PRON", "VERB"]
+    assert {a: dict(c) for a, c in model.emit.items()} == {
+        "DET": {"the": 1}, "VERB": {"barks": 1}, "PRON": {"it": 1}, "NOUN": {"cat": 1}
+    }
+    # One counted start (DET) and one counted transition (VERB to PRON)
+    assert np.allclose(np.exp(model.start), [2 / 5, 1 / 5, 1 / 5, 1 / 5])
+    expected = np.full((4, 4), 1 / 4)
+    expected[3] = [1 / 5, 1 / 5, 2 / 5, 1 / 5]
+    assert np.allclose(np.exp(model.trans), expected)

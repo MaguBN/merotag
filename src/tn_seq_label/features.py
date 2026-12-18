@@ -198,8 +198,8 @@ def sequence_features(
             f.extend("inline=" + t for t in sorted(set(ln)))
             f.append("line0|w=" + ln[0] + "|" + tok)
 
-        # 4. Cross-line context
-        if cfg.cross_line:
+        # 4. Cross-line context (constant in single-line sequences)
+        if cfg.cross_line and n_lines > 1:
             if i == 0:
                 f.append("first_line")
             if i == n_lines - 1:
@@ -237,22 +237,46 @@ def sequence_features(
     return feats
 
 
+def resize(array: np.ndarray, shape: Tuple[int, ...]) -> np.ndarray:
+    """Copy ``array`` into a larger array filled with zeros."""
+    out = np.zeros(shape)
+    out[tuple(slice(n) for n in array.shape)] = array
+    return out
+
+
 class FeatureIndex:
-    """Maps attribute strings to sparse matrix column indices (frozen after ``fit``)."""
+    """Maps attribute strings to sparse matrix column indices (frozen for prediction)."""
 
     def __init__(self, min_count: int = 1):
         self.min_count = min_count
         self.attr2id: Dict[str, int] = {}
 
     def fit(self, feat_lists: Iterable[List[List[str]]]) -> "FeatureIndex":
+        self.attr2id = {}
+        return self.extend(feat_lists)
+
+    def extend(self, feat_lists: Iterable[List[List[str]]]) -> "FeatureIndex":
+        """Add new attributes after the existing ones, which keep their indices.
+
+        ``min_count`` applies to the counts in ``feat_lists`` only.
+        """
         counts: Dict[str, int] = {}
         for fl in feat_lists:
             for pos in fl:
                 for a in pos:
                     counts[a] = counts.get(a, 0) + 1
-        attrs = sorted(a for a, c in counts.items() if c >= self.min_count)
-        self.attr2id = {a: k for k, a in enumerate(attrs)}
+        new = sorted(
+            a for a, c in counts.items() if c >= self.min_count and a not in self.attr2id
+        )
+        for a in new:
+            self.attr2id[a] = len(self.attr2id)
         return self
+
+    def copy(self) -> "FeatureIndex":
+        """Return an independent copy."""
+        index = FeatureIndex(self.min_count)
+        index.attr2id = dict(self.attr2id)
+        return index
 
     def __len__(self) -> int:
         return len(self.attr2id)

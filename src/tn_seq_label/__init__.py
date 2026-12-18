@@ -1,12 +1,5 @@
 """Traditional NLP sequence labelling models: HMM, MEMM, and Linear-Chain CRF."""
-from .crf import (
-    CRFConfig,
-    LinearChainCRF,
-    forward_backward,
-    forward_backward_batch,
-    sequence_score,
-    viterbi,
-)
+from .crf import CRFConfig, LinearChainCRF, sequence_score
 from .features import FeatureConfig, FeatureIndex, sequence_features, token_class
 from .hmm import HMM, HMMConfig
 from .io import (
@@ -22,6 +15,12 @@ from .io import (
     load_json,
     natural_predictions,
     parse_ann_text,
+)
+from .kernels import (
+    forward_backward,
+    forward_backward_batch,
+    resolve_backend,
+    viterbi,
 )
 from .memm import MEMM, MEMMConfig
 
@@ -48,6 +47,7 @@ __all__ = [
     "load_json",
     "natural_predictions",
     "parse_ann_text",
+    "resolve_backend",
     "sequence_features",
     "sequence_score",
     "token_class",

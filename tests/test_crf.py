@@ -18,6 +18,7 @@ from tn_seq_label import (
     token_class,
     viterbi,
 )
+from tn_seq_label import crf as crf_module
 
 RNG = np.random.default_rng(0)
 
@@ -100,7 +101,7 @@ def _prepared(model, seqs):
     model.index = model.index.__class__(1).fit(feats)
     X = sparse.vstack([model.index.transform(f) for f in feats]).tocsr()
     offsets = np.cumsum([0] + [len(s) for s in seqs])
-    masks = model._masks(seqs)
+    masks = model._masks(seqs, model.labels)
     return X, offsets, masks
 
 
@@ -130,6 +131,42 @@ def test_gradient_vs_finite_differences(with_unknown):
             - model._objective(theta - d, X, offsets, masks)[0]
         ) / (2 * eps)
     assert np.allclose(grad, num, rtol=1e-5, atol=1e-6), np.abs(grad - num).max()
+
+
+def test_fully_labelled_objective_matches_constrained_forward_backward(monkeypatch):
+    seqs = _toy_sequences() + [parse_ann_text("it::PRON"), parse_ann_text("a::DET")]
+    model = LinearChainCRF(c2=0.0, features=FeatureConfig(identity_only=True))
+    X, offsets, masks = _prepared(model, seqs)
+    weights = np.arange(1.0, len(seqs) + 1)
+    sizes = (len(model.index), len(model.labels))
+    n = sum(int(np.prod(shape)) for shape in model._shapes(*sizes))
+    theta = np.random.default_rng(2).normal(size=n)
+
+    W, U, s, e = model._unpack(theta, *sizes)
+    E = X @ W
+    expected, gE, gU = 0.0, np.zeros_like(E), np.zeros_like(U)
+    for k, (mask, w) in enumerate(zip(masks, weights)):
+        rows = slice(offsets[k], offsets[k + 1])
+        log_z, node, edge = forward_backward(E[rows], U, s, e)
+        log_zc, cnode, cedge = forward_backward(E[rows], U, s, e, mask)
+        expected += w * (log_z - log_zc)
+        gE[rows] = w * (node - cnode)
+        gU += w * (edge - cedge)
+    gs, ge = gE[offsets[:-1]].sum(axis=0), gE[offsets[1:] - 1].sum(axis=0)
+    expected_grad = model._pack(X.T @ gE, gU, gs, ge)
+
+    calls = []
+    original = crf_module.forward_backward_batch
+
+    def counted(emis, trans, start, end, mask=None, backend="auto"):
+        calls.append(mask)
+        return original(emis, trans, start, end, mask, backend)
+
+    monkeypatch.setattr(crf_module, "forward_backward_batch", counted)
+    value, grad = model._objective(theta, X, offsets, masks, weights)
+    assert np.isclose(value, expected, rtol=1e-12)
+    assert np.allclose(grad, expected_grad, rtol=0, atol=1e-10)
+    assert calls and all(mask is None for mask in calls)
 
 
 def test_none_labels_marginalised_in_training():
@@ -219,6 +256,14 @@ def test_weights_must_match_number_of_sequences():
     seqs = _toy_sequences()
     with pytest.raises(ValueError, match="2 weights for 4 sequences"):
         LinearChainCRF().fit(seqs, weights=[1.0, 2.0])
+
+
+def test_cross_line_features_need_several_lines():
+    names = ("first_line", "last_line", "prevline0", "nextline0", "lineidx", "rlineidx")
+    single = sequence_features(Sequence([["the", "dog"]]))
+    assert not any(f.startswith(names) for pos in single for f in pos)
+    several = sequence_features(Sequence([["the", "dog"], ["it", "runs"]]))
+    assert all(sum(f.startswith(names) for f in pos) >= 4 for pos in several)
 
 
 def test_optional_features_are_off_by_default():
