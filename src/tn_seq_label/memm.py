@@ -4,7 +4,7 @@ from __future__ import annotations
 import inspect
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 import joblib
 import numpy as np
@@ -13,6 +13,9 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
 from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
+
+# Limits the size of the dense matrix built for one prediction batch
+_MAX_BATCH_CELLS = 2**22
 
 
 def _regularisation(C: float) -> Dict[str, float]:
@@ -148,34 +151,48 @@ class MEMM:
         self._cache = {}
         return self
 
-    def _logp(self, obs: str, prev: str) -> np.ndarray:
+    def _cache_logp(self, seqs: Iterable[Sequence]) -> None:
+        """Compute the missing token/previous-label log-probabilities in batches."""
         if self.model is None:
             raise RuntimeError("model must be fitted before prediction")
-        key = (obs, prev)
-        if key not in self._cache:
-            probs = self.model.predict_proba([{"obs": obs, "prev_label": prev}])[0]
-            by_label = dict(zip(self.model.classes_, probs))
-            self._cache[key] = np.log([
-                max(by_label.get(lab, self.prob_floor), self.prob_floor)
-                for lab in self.labels
-            ])
-        return self._cache[key]
+        first, rest = set(), set()
+        for s in seqs:
+            tokens = s.tokens
+            first.update(tokens[:1])
+            rest.update(tokens[1:])
+        pairs = [(obs, "START") for obs in first]
+        pairs += [(obs, lab) for obs in rest for lab in self.labels]
+        pairs = [key for key in pairs if key not in self._cache]
+
+        classes = list(self.model.classes_)
+        n_features = len(self.model.named_steps["vectorizer"].vocabulary_)
+        size = min(4096, max(1, _MAX_BATCH_CELLS // n_features))
+        for k in range(0, len(pairs), size):
+            batch = pairs[k : k + size]
+            probs = self.model.predict_proba(
+                [{"obs": obs, "prev_label": prev} for obs, prev in batch]
+            )
+            logp = np.full((len(batch), len(self.labels)), self.prob_floor)
+            for j, lab in enumerate(self.labels):
+                if lab in classes:
+                    logp[:, j] = probs[:, classes.index(lab)]
+            logp = np.log(np.maximum(logp, self.prob_floor))
+            self._cache.update(zip(batch, logp))
 
     def predict_one(self, seq: Union[Sequence, List[Any]]) -> List[str]:
         """Decode the best labels for a ``Sequence`` or list of tokens (Viterbi)."""
         seq = as_sequence(seq)
         if len(seq) == 0:
             return []
-        if self.model is None:
-            raise RuntimeError("model must be fitted before prediction")
+        self._cache_logp([seq])
 
         obs = seq.tokens
         n_labels = len(self.labels)
-        dp = self._logp(obs[0], "START").copy()
+        dp = self._cache[(obs[0], "START")]
         back = []
         for t in range(1, len(obs)):
             cand = np.stack([
-                dp[i] + self._logp(obs[t], self.labels[i])
+                dp[i] + self._cache[(obs[t], self.labels[i])]
                 for i in range(n_labels)
             ])
             b = cand.argmax(axis=0)
@@ -194,6 +211,8 @@ class MEMM:
     ) -> List[List[str]]:
         """Decode label sequences for any input accepted by ``load_data``."""
         seqs = load_data(data, sep=sep, **load_options)
+        if any(len(s) for s in seqs):
+            self._cache_logp(seqs)
         return [self.predict_one(s) for s in seqs]
 
     def save(self, path: Union[str, Path]) -> None:

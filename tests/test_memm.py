@@ -1,6 +1,7 @@
 """Tests for supervised MEMM training, decoding, and joblib persistence."""
 import warnings
 
+import numpy as np
 import pytest
 
 from tn_seq_label import MEMM, MEMMConfig, Sequence, parse_ann_text
@@ -78,3 +79,26 @@ def test_memm_regularisation_argument(monkeypatch):
 def test_memm_rejects_non_positive_c(C):
     with pytest.raises(ValueError, match="C must be positive"):
         MEMM(C=C).fit(_toy_sequences())
+
+
+@pytest.mark.parametrize("cells", [1, 2**22])
+def test_memm_batched_prediction_matches_single_predictions(monkeypatch, cells):
+    monkeypatch.setattr(memm_module, "_MAX_BATCH_CELLS", cells)
+    model = MEMM().fit(_toy_sequences())
+    model.predict([["the", "unseen", "dog"], [], ["she"]])
+    assert ("she", "START") in model._cache
+    for (obs, prev), logp in model._cache.items():
+        probs = model.model.predict_proba([{"obs": obs, "prev_label": prev}])[0]
+        expected = np.log(np.maximum(probs, model.prob_floor))
+        assert np.allclose(logp, expected, rtol=0, atol=1e-12)
+
+
+def test_memm_predict_batches_model_calls(monkeypatch):
+    model = MEMM().fit(_toy_sequences())
+    calls = []
+    original = model.model.predict_proba
+    monkeypatch.setattr(
+        model.model, "predict_proba", lambda X: calls.append(len(X)) or original(X)
+    )
+    model.predict(_toy_sequences())
+    assert len(calls) == 1
