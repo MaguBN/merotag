@@ -279,18 +279,22 @@ def test_c_accepts_other_memory_layouts_and_types():
     assert viterbi(whole, whole, whole[0], whole[0], backend="c") == ([0, 0, 0], 7.0)
 
 
-@needs_c
-def test_c_rejects_wrong_shapes():
+@pytest.mark.parametrize("backend", [pytest.param("c", marks=needs_c), "python"])
+def test_wrong_shapes_are_rejected(backend):
     emis, trans, start, end = _potentials(2, 4, 3)
     with pytest.raises(ValueError, match="trans has a wrong shape"):
-        forward_backward_batch(emis, trans[:2], start, end, backend="c")
+        forward_backward_batch(emis, trans[:2], start, end, backend=backend)
     with pytest.raises(ValueError, match="mask has a wrong shape"):
         mask = np.ones((2, 3, 3), dtype=bool)
-        forward_backward_batch(emis, trans, start, end, mask, backend="c")
+        forward_backward_batch(emis, trans, start, end, mask, backend=backend)
     with pytest.raises(ValueError, match="end has a wrong shape"):
-        viterbi(emis[0], trans, start, end[:2], backend="c")
+        viterbi(emis[0], trans, start, end[:2], backend=backend)
+    with pytest.raises(ValueError, match="start has a wrong shape"):
+        viterbi(emis[0], trans, start[:1], end, backend=backend)  # NumPy would repeat it
     with pytest.raises(ValueError, match="at least one step"):
-        viterbi(emis[0, :0], trans, start, end, backend="c")
+        forward_backward_batch(emis[:, :0], trans, start, end, backend=backend)
+    with pytest.raises(ValueError, match="at least one step"):
+        viterbi(emis[0, :0], trans, start, end, backend=backend)
 
 
 def _misaligned(x):

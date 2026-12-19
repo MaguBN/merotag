@@ -93,6 +93,11 @@ def forward_backward_batch(
     edge : ndarray of shape (N, L, L)
         Expected number of times that each label (column) follows another (row).
 
+    Raises
+    ------
+    ValueError
+        If there are no tokens or no labels, or the shapes do not fit.
+
     Notes
     -----
     If no label sequence is possible, ``log_z`` is ``-inf`` and the other results
@@ -113,8 +118,25 @@ def forward_backward_batch(
     return log_z, node, edge
 
 
+def _check_shapes(emis, trans, start, end, mask=None) -> None:
+    """Raise the same errors as the C code, where NumPy would broadcast."""
+    n_steps, n_labels = emis.shape[-2:]
+    if n_steps == 0 or n_labels == 0:
+        raise ValueError("emis needs at least one step and one label")
+    expected = {
+        "trans": (trans, (n_labels, n_labels)),
+        "start": (start, (n_labels,)),
+        "end": (end, (n_labels,)),
+        "mask": (mask, emis.shape),
+    }
+    for name, (array, shape) in expected.items():
+        if array is not None and np.shape(array) != shape:
+            raise ValueError(f"{name} has a wrong shape, type or alignment")
+
+
 def _forward_backward_python(emis, trans, start, end, mask):
     """Log-space forward-backward."""
+    _check_shapes(emis, trans, start, end, mask)
     n_batch, n_steps, n_labels = emis.shape
     e = emis if mask is None else np.where(mask, emis, -np.inf)
     alpha = np.empty((n_batch, n_steps, n_labels))
@@ -226,8 +248,8 @@ def viterbi(
     Raises
     ------
     ValueError
-        If a score is NaN or ``inf`` (``-inf`` is allowed), or ``log_floor`` is not
-        valid.
+        If a score is NaN or ``inf`` (``-inf`` is allowed), ``log_floor`` is not
+        valid, there are no tokens or no labels, or the shapes do not fit.
     """
     if resolve_backend(backend) == "python":
         return _viterbi_python(emis, trans, start, end, log_floor)
@@ -237,6 +259,7 @@ def viterbi(
 
 
 def _viterbi_python(emis, trans, start, end, log_floor):
+    _check_shapes(emis, trans, start, end)
     if log_floor is not None and not log_floor <= 0:
         raise ValueError("log_floor must be at most 0")
     if not all((np.asarray(x) < np.inf).all() for x in (emis, trans, start, end)):

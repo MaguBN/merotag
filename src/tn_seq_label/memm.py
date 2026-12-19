@@ -89,19 +89,23 @@ class MEMM:
     ----------
     C : float, default 1.0
         Inverse of the L2 penalty. Must be positive. Smaller values give smaller
-        weights, and keep ``update`` closer to the previous model.
+        weights and a simpler model, and keep ``update`` closer to the previous
+        one. Larger values follow the training data more closely.
     max_iter : int, default 300
-        Maximum number of training iterations.
+        Maximum number of training iterations, at least 1. ``fit`` gives a
+        ``ConvergenceWarning`` if it is reached.
     class_weight : {"balanced", None}, default "balanced"
         ``"balanced"`` gives rare labels more weight, so that each label has the
         same total weight. ``None`` gives every token the same weight.
     solver : {"lbfgs", "newton-cg", "sag", "saga"}, default "lbfgs"
-        Solver of ``sklearn.linear_model.LogisticRegression`` used by ``fit``.
+        Solver of ``sklearn.linear_model.LogisticRegression`` used by ``fit``. All
+        look for the same weights, in different times.
     prob_floor : float, default 1e-6
         Lowest probability of a label in prediction, from 0 to 1. It keeps one
-        unlikely step from ruling out a whole sequence.
+        unlikely step from ruling out a whole sequence. It is not used in training.
     min_count : int, default 1
-        Features that occur fewer times in the training data are ignored.
+        Features that occur fewer times in the training data are ignored. Larger
+        values give a smaller and faster model that knows fewer rare words.
     features : FeatureConfig, optional
         Token features. Default ``FeatureConfig()``.
     config : MEMMConfig, optional
@@ -251,6 +255,7 @@ class MEMM:
             max_iter=self.max_iter,
             class_weight=self.class_weight,
             solver=self.solver,
+            random_state=0,  # sag and saga read the examples in random order
         )
         if len(labels) == 1:  # nothing to learn, and scikit-learn needs two labels
             coef, intercept = np.zeros((1, X.shape[1])), np.zeros(1)

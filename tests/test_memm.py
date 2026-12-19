@@ -158,3 +158,12 @@ def test_memm_missing_label_is_not_a_sequence_start(monkeypatch):
 def test_memm_rejects_unsupported_solver():
     with pytest.raises(ValueError, match="solver must be one of"):
         MEMM(solver="liblinear")
+
+
+@pytest.mark.filterwarnings("ignore:The max_iter was reached")
+@pytest.mark.parametrize("solver", ["lbfgs", "newton-cg", "sag", "saga"])
+def test_training_again_gives_the_same_model(solver):
+    X = [["the", "dog", "barks"], ["a", "cat", "sleeps"], ["it", "runs"]] * 5
+    y = [["DET", "NOUN", "VERB"], ["DET", "NOUN", "VERB"], ["PRON", "VERB"]] * 5
+    a, b = (MEMM(solver=solver, max_iter=3).fit(X, y) for _ in range(2))
+    assert np.array_equal(a.W, b.W)
