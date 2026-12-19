@@ -20,25 +20,86 @@ def _copy_counts(counts: Dict[str, Counter]) -> Dict[str, Counter]:
     return defaultdict(Counter, {k: Counter(c) for k, c in counts.items()})
 
 
+def _check_alpha(alpha: float) -> None:
+    if not 0 < alpha < math.inf:
+        raise ValueError(f"alpha must be positive, got {alpha}")
+
+
 @dataclass
 class HMMConfig:
-    """Hyperparameters for supervised HMM."""
+    """Hyperparameters of ``HMM``.
+
+    Attributes
+    ----------
+    alpha : float, default 1.0
+        Value added to every count (add-alpha smoothing). Must be positive.
+    """
 
     alpha: float = 1.0
 
     def to_dict(self) -> Dict:
+        """Return the values as a JSON-safe dict."""
         return {"alpha": self.alpha}
 
     @classmethod
     def from_dict(cls, d: Dict) -> "HMMConfig":
+        """Create the object from ``to_dict``; missing keys take the defaults."""
         return cls(alpha=float(d.get("alpha", 1.0)))
 
 
 class HMM:
     """Supervised 1st-order HMM with add-alpha smoothing and Viterbi decoding.
 
-    ``backend`` is ``"auto"`` (C if compiled), ``"c"`` or ``"python"``. The
-    attribute ``backend`` holds the one in use. It is not saved with the model.
+    Parameters
+    ----------
+    alpha : float, default 1.0
+        Value added to every count, so that nothing has a probability of zero.
+        Must be positive. Smaller values stay closer to the training counts, and
+        larger ones make all probabilities more alike. With many rare tokens, as in
+        natural language, values such as 0.1 are often better than the default.
+    config : HMMConfig, optional
+        Hyperparameters in one object. It replaces the arguments above.
+    backend : {"auto", "c", "python"}, default "auto"
+        Code for prediction. ``"auto"`` uses C if it is compiled.
+        It is not saved with the model.
+
+    Attributes
+    ----------
+    labels : list of str
+        Labels in sorted order. It is the order of the rows and columns below.
+    start_counts : Counter or None
+        Number of sequences that start with each label.
+    trans_counts : dict of str to Counter or None
+        ``trans_counts[a][b]`` is the number of times that label ``b`` follows ``a``.
+    emit : dict of str to Counter or None
+        ``emit[a][token]`` is the number of times that ``token`` has label ``a``.
+    start : ndarray of shape (n_labels,) or None
+        Smoothed log-probability of each first label.
+    trans : ndarray of shape (n_labels, n_labels) or None
+        Smoothed log-probability of each label (column) after another (row).
+    den : list of float or None
+        Smoothed number of tokens of each label, the divisor of its emissions.
+    unk : list of float or None
+        Log-probability of a token that is not in the training data, per label.
+    alpha : float
+        As given.
+    backend : str
+        Backend in use, ``"c"`` or ``"python"``.
+    config : HMMConfig
+        Hyperparameters, without ``backend``. Read-only.
+
+    Counts and arrays are ``None`` until the model is fitted.
+
+    Raises
+    ------
+    ValueError
+        If ``alpha`` is not positive.
+
+    Examples
+    --------
+    >>> model = HMM().fit([[("the", "DET"), ("dog", "NOUN")]])
+    >>> model.predict_one(["the", "dog"])
+    ['DET', 'NOUN']
     """
 
     def __init__(
@@ -49,6 +110,7 @@ class HMM:
     ):
         if config is not None:
             alpha = config.alpha
+        _check_alpha(alpha)
         self.alpha = float(alpha)
         self.backend = resolve_backend(backend)
         self.labels: List[str] = []
@@ -73,13 +135,25 @@ class HMM:
         sep: str = DEFAULT_SEP,
         **load_options: Any,
     ) -> "HMM":
-        """Estimate log start, transition, and emission parameters from sequences.
+        """Train on labelled sequences. Replaces any previous training.
 
         Tokens with an unknown label, and the transitions next to them, are not
-        counted.
+        counted. If training fails, the model is unchanged.
 
-        ``data``, ``y``, and ``load_options`` are passed to ``load_data``. If
-        training fails, the model is unchanged.
+        Parameters
+        ----------
+        data, y, sep, **load_options
+            Training data and how to read it, as in ``load_data``.
+
+        Returns
+        -------
+        HMM
+            The same object.
+
+        Raises
+        ------
+        ValueError
+            If no token has a label.
         """
         seqs = load_data(data, y, sep=sep, **load_options)
         return self._count(seqs, Counter(), defaultdict(Counter), defaultdict(Counter))
@@ -96,6 +170,9 @@ class HMM:
 
         The result is the same as fitting on the old and new data together. If
         training fails, the model is unchanged.
+
+        Takes the same parameters as ``fit``. Raises ``RuntimeError`` if the model
+        is not fitted.
         """
         if self.start_counts is None or self.trans_counts is None or self.emit is None:
             raise RuntimeError("model must be fitted before it is updated")
@@ -140,8 +217,7 @@ class HMM:
     ) -> None:
         """Compute smoothed log-probabilities and store them with the counts."""
         a_smooth = self.alpha
-        if not a_smooth > 0:
-            raise ValueError(f"alpha must be positive, got {a_smooth}")
+        _check_alpha(a_smooth)
         cnt = {a: sum(c.values()) for a, c in emit.items() if c}
         labels = sorted(cnt)
         vocab_size = len(set().union(*emit.values())) + 1  # +1 for unseen tokens
@@ -171,6 +247,7 @@ class HMM:
         """Return the log emission score of ``obs`` per label, cached for known tokens."""
         row = self._emissions.get(obs)
         if row is None:
+            assert self.emit is not None and self.den is not None
             counts = [self.emit[a].get(obs, 0) for a in self.labels]
             if not any(counts):
                 return np.array(self.unk)
@@ -181,12 +258,28 @@ class HMM:
         return row
 
     def predict_one(self, seq: Union[Sequence, List[Any]]) -> List[str]:
-        """Decode the best labels for a ``Sequence`` or list of tokens (Viterbi)."""
+        """Return the best labels of one sequence (Viterbi).
+
+        Parameters
+        ----------
+        seq : Sequence or list
+            A ``Sequence``, a list of tokens, or a list of ``(token, label)`` pairs.
+
+        Returns
+        -------
+        list of str
+            One label per token, or an empty list for an empty sequence.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted.
+        """
         seq = as_sequence(seq)
-        if len(seq) == 0:
-            return []
         if self.start is None or self.trans is None or self.emit is None or self.den is None:
             raise RuntimeError("model must be fitted before prediction")
+        if len(seq) == 0:
+            return []
 
         labels = self.labels
         em = np.array([self._emission(obs) for obs in seq.tokens])
@@ -197,7 +290,26 @@ class HMM:
     def predict(
         self, data: Any, *, sep: str = DEFAULT_SEP, **load_options: Any
     ) -> List[List[str]]:
-        """Decode label sequences for any input accepted by ``load_data``."""
+        """Return the best labels of every sequence.
+
+        Parameters
+        ----------
+        data, sep, **load_options
+            Any input accepted by ``load_data``. Labels in ``data`` are ignored.
+
+        Returns
+        -------
+        list of list of str
+            One list per sequence, in traversal order (``Sequence.order``). Use
+            ``natural_predictions`` if the data was loaded with ``reverse_lines``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted.
+        """
+        if self.start is None:
+            raise RuntimeError("model must be fitted before prediction")
         seqs = load_data(data, sep=sep, **load_options)
         return [self.predict_one(s) for s in seqs]
 
@@ -234,16 +346,43 @@ class HMM:
         }
 
     def to_dict(self) -> Dict:
-        """Serialise model parameters and hyperparameters to a JSON-safe dict."""
+        """Return the content of the ``.json`` model file as a dict."""
         return state_to_json(self._state())
 
     def save(self, path: Union[str, Path]) -> None:
-        """Save to ``.json``, ``.npz``, or ``.safetensors``, chosen by extension."""
+        """Save the model.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            Output file. The extension sets the format: ``.json``, ``.npz``, or
+            ``.safetensors``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted.
+        ValueError
+            If the extension is not supported.
+        """
         save_state(path, self._state())
 
     @classmethod
     def load(cls, path: Union[str, Path], *, backend: str = "auto") -> "HMM":
-        """Load a model written by ``save``."""
+        """Load a model written by ``save``.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            File written by ``save``. Its extension sets the format.
+        backend : {"auto", "c", "python"}, default "auto"
+            As in the constructor.
+
+        Raises
+        ------
+        ValueError
+            If the file does not hold a model of this class.
+        """
         d = load_state(path, _FORMAT)
         model = cls(config=HMMConfig.from_dict(d["config"]), backend=backend)
         labels, vocabulary = d["labels"], d["vocabulary"]

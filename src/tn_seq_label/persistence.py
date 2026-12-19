@@ -56,7 +56,7 @@ def save_state(path: PathLike, state: Dict[str, Any]) -> None:
         arrays[_META] = np.frombuffer(json.dumps(meta).encode("utf-8"), dtype=np.uint8)
         if ext == ".npz":
             buffer = io.BytesIO()
-            np.savez_compressed(buffer, **arrays)
+            np.savez_compressed(buffer, **arrays)  # type: ignore[arg-type]
             content = buffer.getvalue()
         else:
             content = _safetensors().save(arrays)

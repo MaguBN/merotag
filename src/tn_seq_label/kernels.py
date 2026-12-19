@@ -6,15 +6,30 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 try:
-    from . import _ckernels
+    from . import _ckernels  # type: ignore[attr-defined]
 except ImportError:  # installed without a C compiler
     _ckernels = None
 
 
 def resolve_backend(backend: str = "auto") -> str:
-    """Return the backend to use, ``"c"`` or ``"python"``.
+    """Return the backend that a model would use.
 
-    ``"auto"`` is ``"c"`` if the C kernels are compiled.
+    Parameters
+    ----------
+    backend : {"auto", "c", "python"}, default "auto"
+        ``"auto"`` is ``"c"`` if the C code is compiled.
+
+    Returns
+    -------
+    str
+        ``"c"`` or ``"python"``.
+
+    Raises
+    ------
+    RuntimeError
+        If ``backend`` is ``"c"`` and the C code is not compiled.
+    ValueError
+        If ``backend`` is not one of the three values.
     """
     if backend not in ("auto", "c", "python"):
         raise ValueError(f"backend must be 'auto', 'c' or 'python', got {backend!r}")
@@ -51,12 +66,42 @@ def forward_backward_batch(
     mask: Optional[np.ndarray] = None,
     backend: str = "auto",
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Forward-backward for a batch of equal-length sequences.
+    """Forward-backward for N sequences with T tokens each and L labels.
 
-    emis: (N, T, L), trans: (L, L), start/end: (L,), optional mask: (N, T, L) bool.
-    Returns ``(logZ (N,), node marginals (N, T, L), summed edge marginals (N, L, L))``.
-    If no label sequence is possible, logZ is ``-inf`` and the marginals are NaN.
-    Arrays must not be changed by other threads during the call.
+    The score of a label sequence is the sum of its start, emission, transition,
+    and end scores. Probabilities are ``exp(score)`` divided by their sum.
+
+    Parameters
+    ----------
+    emis : ndarray of shape (N, T, L)
+        Score of each label at each token.
+    trans : ndarray of shape (L, L)
+        Score of each label (column) after another (row).
+    start, end : ndarray of shape (L,)
+        Scores of the first and the last label.
+    mask : ndarray of bool of shape (N, T, L), optional
+        Allowed labels. By default all are allowed.
+    backend : {"auto", "c", "python"}, default "auto"
+        As in ``resolve_backend``.
+
+    Returns
+    -------
+    log_z : ndarray of shape (N,)
+        Logarithm of the sum of ``exp(score)`` over the allowed label sequences.
+    node : ndarray of shape (N, T, L)
+        Probability of each label at each token.
+    edge : ndarray of shape (N, L, L)
+        Expected number of times that each label (column) follows another (row).
+
+    Raises
+    ------
+    ValueError
+        If there are no tokens or no labels, or the shapes do not fit.
+
+    Notes
+    -----
+    If no label sequence is possible, ``log_z`` is ``-inf`` and the other results
+    are NaN. Arrays must not be changed by other threads during the call.
     """
     if resolve_backend(backend) == "python":
         return _forward_backward_python(emis, trans, start, end, mask)
@@ -73,8 +118,25 @@ def forward_backward_batch(
     return log_z, node, edge
 
 
+def _check_shapes(emis, trans, start, end, mask=None) -> None:
+    """Raise the same errors as the C code, where NumPy would broadcast."""
+    n_steps, n_labels = emis.shape[-2:]
+    if n_steps == 0 or n_labels == 0:
+        raise ValueError("emis needs at least one step and one label")
+    expected = {
+        "trans": (trans, (n_labels, n_labels)),
+        "start": (start, (n_labels,)),
+        "end": (end, (n_labels,)),
+        "mask": (mask, emis.shape),
+    }
+    for name, (array, shape) in expected.items():
+        if array is not None and np.shape(array) != shape:
+            raise ValueError(f"{name} has a wrong shape, type or alignment")
+
+
 def _forward_backward_python(emis, trans, start, end, mask):
     """Log-space forward-backward."""
+    _check_shapes(emis, trans, start, end, mask)
     n_batch, n_steps, n_labels = emis.shape
     e = emis if mask is None else np.where(mask, emis, -np.inf)
     alpha = np.empty((n_batch, n_steps, n_labels))
@@ -110,7 +172,24 @@ def forward_backward(
     mask: Optional[np.ndarray] = None,
     backend: str = "auto",
 ) -> Tuple[float, np.ndarray, np.ndarray]:
-    """Single-sequence wrapper around ``forward_backward_batch``."""
+    """Forward-backward for one sequence.
+
+    Parameters
+    ----------
+    emis : ndarray of shape (T, L)
+        Score of each label at each token.
+    trans, start, end, backend
+        As in ``forward_backward_batch``.
+    mask : ndarray of bool of shape (T, L), optional
+        Allowed labels.
+
+    Returns
+    -------
+    log_z : float
+    node : ndarray of shape (T, L)
+    edge : ndarray of shape (L, L)
+        As in ``forward_backward_batch``.
+    """
     log_z, node, edge = forward_backward_batch(
         emis[None],
         trans,
@@ -142,13 +221,35 @@ def viterbi(
     log_floor: Optional[float] = None,
     backend: str = "auto",
 ) -> Tuple[List[int], float]:
-    """Return the highest-scoring label index sequence and its score.
+    """Return the label sequence with the highest score.
 
-    With ``log_floor``, the scores of each step are normalised over the next
-    label and then limited to at least ``log_floor`` (at most 0), as in a MEMM.
-    Scores may be ``-inf`` but not NaN or ``inf``. Each step takes the lowest
-    label index in a tie. If no label sequence is possible, the score is ``-inf``
-    and the sequence has no meaning.
+    Parameters
+    ----------
+    emis : ndarray of shape (T, L)
+        Score of each label at each token.
+    trans : ndarray of shape (L, L)
+        Score of each label (column) after another (row).
+    start, end : ndarray of shape (L,)
+        Scores of the first and the last label.
+    log_floor : float, optional
+        Normalise the scores of each step over the next label, as in a MEMM, and
+        then raise those below this value to it. At most 0; ``-inf`` is no limit.
+    backend : {"auto", "c", "python"}, default "auto"
+        As in ``resolve_backend``.
+
+    Returns
+    -------
+    path : list of int
+        Label index of each token. Each step takes the lowest index in a tie.
+    score : float
+        Score of the path. If it is ``-inf``, no label sequence is possible and
+        the path has no meaning.
+
+    Raises
+    ------
+    ValueError
+        If a score is NaN or ``inf`` (``-inf`` is allowed), ``log_floor`` is not
+        valid, there are no tokens or no labels, or the shapes do not fit.
     """
     if resolve_backend(backend) == "python":
         return _viterbi_python(emis, trans, start, end, log_floor)
@@ -158,6 +259,7 @@ def viterbi(
 
 
 def _viterbi_python(emis, trans, start, end, log_floor):
+    _check_shapes(emis, trans, start, end)
     if log_floor is not None and not log_floor <= 0:
         raise ValueError("log_floor must be at most 0")
     if not all((np.asarray(x) < np.inf).all() for x in (emis, trans, start, end)):

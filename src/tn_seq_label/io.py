@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import csv
+import itertools
 import json
 import os
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import (
     Any,
     Dict,
     Iterable,
+    Iterator,
     List,
     Optional,
     Sequence as PySequence,
@@ -29,18 +33,57 @@ SUPPORTED_EXTENSIONS = TEXT_EXTENSIONS + (
     ".conllu",
 )
 
+_csv_lock = threading.Lock()
+
 
 class AnnotationError(ValueError):
-    """Raised when an annotated token is malformed or has an invalid label."""
+    """Data with a missing token, or a missing or invalid label.
+
+    A subclass of ``ValueError``.
+    """
 
 
 @dataclass
 class Sequence:
-    """One labelled or unlabelled sequence of tokens grouped by line.
+    """A sequence of tokens, grouped by line, with or without labels.
 
-    ``lines`` preserves the original left-to-right line layout.
-    ``order`` lists ``(line_idx, col_idx)`` positions in traversal order so
-    models that reverse tokens per line still share the same line structure.
+    Parameters
+    ----------
+    lines : list of list of str
+        Tokens of each line, from left to right.
+    labels : list of list of (str or None), optional
+        Labels, with the same layout as ``lines``. ``None`` in place of a label
+        means that it is unknown.
+    order : list of (int, int), optional
+        Positions ``(line, column)`` in the order in which models read them. Each
+        position must occur once. By default, from left to right.
+    name : str, default ""
+        Name used in error messages.
+    meta : dict, optional
+        Other information, such as ``"source"`` (the file) or extra columns.
+
+    Attributes
+    ----------
+    lines, labels, order, name, meta
+        As given. ``len(seq)`` is the number of tokens.
+    tokens : list of str
+        Tokens in traversal order. Read-only.
+    y : list of (str or None) or None
+        Labels in traversal order, or ``None`` without labels. Read-only.
+
+    Raises
+    ------
+    TypeError
+        If ``lines`` is a flat list of tokens.
+    ValueError
+        If ``labels`` does not have the layout of ``lines``, or ``order`` does not
+        have every position once.
+
+    Examples
+    --------
+    >>> seq = Sequence([["the", "dog"], ["it", "barks"]])
+    >>> seq.tokens
+    ['the', 'dog', 'it', 'barks']
     """
 
     lines: List[List[str]]
@@ -50,17 +93,31 @@ class Sequence:
     meta: Dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not self.order:
-            self.order = [
-                (i, j) for i, ln in enumerate(self.lines) for j in range(len(ln))
-            ]
+        if any(isinstance(ln, str) for ln in self.lines):
+            raise TypeError(
+                "lines must be a list of token lists, such as [['the', 'dog']]; "
+                "use as_sequence for a list of tokens"
+            )
+        if self.labels is not None:
+            sizes = [len(ln) for ln in self.lines]
+            if [len(row) for row in self.labels] != sizes:
+                raise ValueError("labels must have the same layout as lines")
+        positions = [(i, j) for i, ln in enumerate(self.lines) for j in range(len(ln))]
+        if self.order:
+            self.order = [(i, j) for i, j in self.order]
+            if self.order != positions and sorted(self.order) != positions:
+                raise ValueError("order must have every (line, column) position once")
+        else:
+            self.order = positions
 
     @property
     def tokens(self) -> List[str]:
+        """Tokens in traversal order."""
         return [self.lines[i][j] for i, j in self.order]
 
     @property
     def y(self) -> Optional[List[Optional[str]]]:
+        """Labels in traversal order, or ``None`` without labels."""
         if self.labels is None:
             return None
         return [self.labels[i][j] for i, j in self.order]
@@ -77,13 +134,65 @@ def _make_order(lines: List[List[str]], reverse_lines: bool) -> List[Tuple[int, 
     return order
 
 
+def _label_tuple(label_set: Optional[Iterable[str]]) -> Optional[Tuple[str, ...]]:
+    """Return ``label_set`` as a tuple, so that iterators can be used many times."""
+    if isinstance(label_set, str):
+        raise TypeError(f"label_set must be a collection of labels, got {label_set!r}")
+    return None if label_set is None else tuple(label_set)
+
+
+@contextmanager
+def _open_text(path: PathLike, newline: Optional[str] = None) -> Iterator[Any]:
+    """Open a UTF-8 file, with or without a byte order mark."""
+    try:
+        with open(path, encoding="utf-8-sig", newline=newline) as f:
+            yield f
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{os.fspath(path)}: the file is not UTF-8 ({exc})") from exc
+
+
+@contextmanager
+def _long_csv_fields() -> Iterator[None]:
+    """Accept long CSV fields inside the block.
+
+    Python has one limit for the whole process, so only one thread may change it.
+    """
+    with _csv_lock:
+        previous = csv.field_size_limit()
+        csv.field_size_limit(max(previous, 1 << 30))
+        try:
+            yield
+        finally:
+            csv.field_size_limit(previous)
+
+
 def check_label(
     lab: Optional[str],
     label_set: Optional[Iterable[str]],
     where: str,
 ) -> str:
-    """Check that a label is not empty and belongs to ``label_set``, if given."""
-    allowed = None if label_set is None else set(label_set)
+    """Check one label.
+
+    Parameters
+    ----------
+    lab : str or None
+        Label.
+    label_set : iterable of str or None
+        Allowed labels, or ``None`` for any label that is not empty.
+    where : str
+        Start of the error message.
+
+    Returns
+    -------
+    str
+        The label.
+
+    Raises
+    ------
+    AnnotationError
+        If the label is empty or not allowed.
+    """
+    allowed = _label_tuple(label_set)
     if not lab or (allowed is not None and lab not in allowed):
         exp = f"one of {sorted(allowed)}" if allowed is not None else "a non-empty label"
         raise AnnotationError(f"{where}: invalid label {lab!r}; expected {exp}")
@@ -143,6 +252,8 @@ def _label_text(x: Any, names: Optional[PySequence[str]] = None) -> Optional[str
     if isinstance(x, float) and x.is_integer():  # integer column with missing values
         x = int(x)
     if names is not None and isinstance(x, int):
+        if isinstance(x, bool):
+            raise AnnotationError(f"label {x} is not a number or a name")
         if x < 0:
             return None
         if x >= len(names):
@@ -237,6 +348,11 @@ def _group_rows(
                 f"{at}: missing token in {text_col!r} (pandas.read_csv reads text "
                 "such as 'NA' and 'null' as missing unless keep_default_na=False)"
             )
+        if "\n" in str(token):
+            raise AnnotationError(
+                f"{at}: the token contains a line break (in CSV and TSV files, a "
+                'quotation mark must be written as """")'
+            )
         label = row.get(label_col) if label_col else None
         groups.setdefault(group, []).append(
             (str(token), None if label == "" else _label_text(label, names))
@@ -282,7 +398,6 @@ def _pair_sequences(
                 _parse_labels(labels),
                 f"item {k}",
                 label_set,
-                allow_unknown=True,
             )
         out.append(seq)
     return out
@@ -293,25 +408,23 @@ def _align_labels(
     flat: List[Optional[str]],
     where: str,
     label_set: Optional[Iterable[str]],
-    allow_unknown: bool = False,
 ) -> List[List[Optional[str]]]:
-    """Arrange flat labels in the layout of ``lines`` and validate them."""
+    """Arrange flat labels in the layout of ``lines`` and validate them.
+
+    ``None`` is an unknown label and is always allowed.
+    """
     n = sum(len(ln) for ln in lines)
     if len(flat) != n:
         raise ValueError(f"{where}: {len(flat)} labels for {n} tokens")
-    allowed = None if label_set is None else tuple(label_set)
+    allowed = _label_tuple(label_set)
     it = iter(flat)
-    out: List[List[Optional[str]]] = []
-    for ln in lines:
-        row: List[Optional[str]] = []
-        for _ in ln:
-            lab = next(it)
-            if lab is None and allow_unknown:
-                row.append(None)
-            else:
-                row.append(check_label(lab, allowed, where))
-        out.append(row)
-    return out
+    return [
+        [
+            None if lab is None else check_label(lab, allowed, where)
+            for lab in itertools.islice(it, len(ln))
+        ]
+        for ln in lines
+    ]
 
 
 def parse_ann_text(
@@ -323,16 +436,49 @@ def parse_ann_text(
     sep: str = DEFAULT_SEP,
     annotated: Optional[bool] = None,
 ) -> Sequence:
-    """Parse lines of ``token<sep>LABEL`` pairs (or plain unlabelled tokens).
+    """Read a sequence from text with ``token<sep>LABEL`` pairs or plain tokens.
 
-    The label follows the last ``sep`` in each token. ``annotated=None`` treats
-    the text as labelled if any token contains ``sep``; ``False`` keeps every
-    token unchanged and ``True`` requires a label on every token.
+    Tokens are separated by whitespace. Blank lines are ignored.
+
+    Parameters
+    ----------
+    text : str
+        Text of the sequence, with one or more lines.
+    name : str, default ""
+        Name of the sequence, used in error messages.
+    reverse_lines : bool, default False
+        Read the tokens of each line from right to left. ``lines`` keeps the
+        original order and ``order`` is reversed.
+    label_set : iterable of str, optional
+        Allowed labels. By default any label is allowed.
+    require_labels : bool, default False
+        Raise an error if the text has no labels.
+    sep : str, default "::"
+        Separator between token and label. The last one in each token counts.
+    annotated : bool, optional
+        Whether tokens hold labels. ``False`` keeps tokens that contain ``sep``
+        unchanged and ``True`` requires a label on every token. By default, text
+        is labelled if any token contains ``sep``.
+
+    Returns
+    -------
+    Sequence
+
+    Raises
+    ------
+    AnnotationError
+        If a token or a label is missing, or a label is not allowed.
+
+    Examples
+    --------
+    >>> seq = parse_ann_text("the/DET dog/NOUN", sep="/")
+    >>> seq.tokens, seq.y
+    (['the', 'dog'], ['DET', 'NOUN'])
     """
     _check_sep(sep)
-    allowed = None if label_set is None else tuple(label_set)
-    rows = [raw.strip().split() for raw in text.splitlines()]
-    rows = [(n, r) for n, r in enumerate(rows, 1) if r]
+    allowed = _label_tuple(label_set)
+    split = [raw.split() for raw in text.splitlines()]
+    rows = [(n, r) for n, r in enumerate(split, 1) if r]
     if annotated is None:
         annotated = any(sep in t for _, r in rows for t in r)
     if not annotated and require_labels:
@@ -350,6 +496,8 @@ def parse_ann_text(
                 if sep not in t:
                     raise AnnotationError(f"{where}: missing {sep}LABEL")
                 obs, lab = t.rsplit(sep, 1)
+                if not obs:
+                    raise AnnotationError(f"{where}: missing token before {sep}")
                 ll.append(check_label(lab, allowed, where))
             else:
                 obs = t
@@ -373,8 +521,33 @@ def load_ann_file(
     require_labels: bool = True,
     annotated: Optional[bool] = None,
 ) -> List[Sequence]:
-    """Load one text file as a single sequence or one sequence per line."""
-    with open(path, encoding="utf-8-sig", errors="replace") as f:
+    """Load a text file.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        UTF-8 file with the text that ``parse_ann_text`` reads.
+    reverse_lines : bool, default False
+        Read the tokens of each line from right to left. ``lines`` keeps the
+        original order and ``order`` is reversed.
+    per_line : bool, default False
+        Return one sequence per line instead of one for the whole file.
+    label_set : iterable of str, optional
+        Allowed labels. By default any label is allowed.
+    sep : str, default "::"
+        Separator between token and label. The last one in each token counts.
+    require_labels : bool, default True
+        Raise an error if the file has no labels.
+    annotated : bool, optional
+        Whether tokens hold labels. ``False`` keeps tokens that contain ``sep``
+        unchanged and ``True`` requires a label on every token. By default, text
+        is labelled if any token contains ``sep``.
+
+    Returns
+    -------
+    list of Sequence
+    """
+    with _open_text(path) as f:
         seq = parse_ann_text(
             f.read(),
             name=os.path.basename(path),
@@ -395,16 +568,51 @@ def load_ann_dir(
     meta: Optional[Dict[str, str]] = None,
     sep: str = DEFAULT_SEP,
 ) -> List[Sequence]:
-    """Load all ``*.ann`` files in ``folder`` in sorted filename order."""
+    """Load all the labelled ``.ann`` files of a directory.
+
+    ``load_data`` also reads directories, with all the supported file types.
+
+    Parameters
+    ----------
+    folder : str or os.PathLike
+        Directory. Files are read in name order, without subdirectories.
+    reverse_lines : bool, default False
+        Read the tokens of each line from right to left. ``lines`` keeps the
+        original order and ``order`` is reversed.
+    per_line : bool, default False
+        Return one sequence per line instead of one per file.
+    label_set : iterable of str, optional
+        Allowed labels. By default any label is allowed.
+    meta : dict, optional
+        Values added to ``meta`` of every sequence.
+    sep : str, default "::"
+        Separator between token and label. The last one in each token counts.
+
+    Returns
+    -------
+    list of Sequence
+    """
     out: List[Sequence] = []
+    label_set = _label_tuple(label_set)
     for fn in sorted(os.listdir(folder)):
-        if fn.endswith(".ann"):
-            for seq in load_ann_file(
-                os.path.join(folder, fn), reverse_lines, per_line, label_set, sep
-            ):
+        path = os.path.join(folder, fn)
+        if fn.lower().endswith(".ann") and not os.path.isdir(path):
+            for seq in load_ann_file(path, reverse_lines, per_line, label_set, sep):
                 seq.meta.update(meta or {})
                 out.append(seq)
     return out
+
+
+def _csv_rows(reader: "csv.DictReader[str]", path: PathLike) -> Iterator[Dict[str, str]]:
+    """Return the rows, after checking that none has more cells than the header."""
+    for row in reader:
+        extra = row.pop(None, None)  # type: ignore[call-overload]
+        if any(extra or ()):
+            raise ValueError(
+                f"{path}: line {reader.line_num}: more cells than columns; "
+                "text that contains the delimiter must be quoted"
+            )
+        yield row
 
 
 def load_csv(
@@ -418,23 +626,60 @@ def load_csv(
     annotated: Optional[bool] = None,
     group_col: Optional[str] = None,
 ) -> List[Sequence]:
-    """Load a CSV with a token sequence column and an optional labels column.
+    """Load a CSV file with a header.
 
-    Rows with a value in ``label_col`` keep their tokens unchanged; other rows
-    may hold ``token<sep>LABEL`` pairs. With ``group_col``, each row holds one
-    token and rows with the same value in that column form a sequence.
+    Labels are separated by spaces or written as a JSON list, where ``null`` is an
+    unknown label. Rows without a value in ``label_col`` may hold
+    ``token<sep>LABEL`` pairs. Other columns are kept in ``meta``, and a column
+    ``id`` gives the name.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        UTF-8 file.
+    text_col : str, default "text"
+        Column with the tokens, separated by spaces.
+    label_col : str or None, default "labels"
+        Column with the labels. It may be absent.
+    reverse_lines : bool, default False
+        Read the tokens of each line from right to left. ``lines`` keeps the
+        original order and ``order`` is reversed.
+    label_set : iterable of str, optional
+        Allowed labels. By default any label is allowed.
+    sep : str, default "::"
+        Separator between token and label. The last one in each token counts.
+    delimiter : str, default ","
+        Character between columns. Text that contains it must be quoted.
+    annotated : bool, optional
+        Whether tokens hold labels. ``False`` keeps tokens that contain ``sep``
+        unchanged and ``True`` requires a label on every token. By default, text
+        is labelled if any token contains ``sep``.
+    group_col : str, optional
+        Column that identifies the sequence when each row holds one token. A blank
+        value continues the previous sequence.
+
+    Returns
+    -------
+    list of Sequence
+
+    Raises
+    ------
+    ValueError
+        If a column is missing, a row has more cells than the header, or the
+        number of labels is wrong.
     """
-    csv.field_size_limit(1 << 30)
+    label_set = _label_tuple(label_set)
     out: List[Sequence] = []
-    with open(path, newline="", encoding="utf-8-sig") as f:
+    with _long_csv_fields(), _open_text(path, newline="") as f:
         reader = csv.DictReader(f, delimiter=delimiter)
         if reader.fieldnames is not None and text_col not in reader.fieldnames:
             raise ValueError(
                 f"{path}: column {text_col!r} not found in {list(reader.fieldnames)}"
             )
+        rows = _csv_rows(reader, path)
         if group_col is not None:
             return _group_rows(
-                reader,
+                rows,
                 os.fspath(path),
                 text_col,
                 label_col,
@@ -442,7 +687,7 @@ def load_csv(
                 reverse_lines,
                 label_set,
             )
-        for k, row in enumerate(reader):
+        for k, row in enumerate(rows):
             raw = (row.get(label_col) or "").strip() if label_col else ""
             seq = parse_ann_text(
                 row.get(text_col) or "",
@@ -454,7 +699,10 @@ def load_csv(
             )
             if raw:
                 seq.labels = _align_labels(
-                    seq.lines, _parse_labels(raw), f"{path}: row {k}", label_set
+                    seq.lines,
+                    _parse_labels(raw),
+                    f"{path}: row {k}",
+                    label_set,
                 )
             seq.meta = {
                 key: val
@@ -471,9 +719,36 @@ def as_sequence(
     reverse_lines: bool = False,
     label_set: Optional[Iterable[str]] = None,
 ) -> Sequence:
-    """Convert a list or array of tokens or ``(token, label)`` pairs to a ``Sequence``.
+    """Convert one list or array to a ``Sequence`` with one line.
 
-    ``Sequence`` objects are returned unchanged. A missing label is unknown.
+    Parameters
+    ----------
+    data : Sequence, list, tuple, ndarray or series
+        Tokens, or ``(token, label)`` pairs. A missing label (``None``, NaN) is
+        unknown. A ``Sequence`` is returned unchanged.
+    name : str, default ""
+        Name of the sequence, used in error messages.
+    reverse_lines : bool, default False
+        Read the tokens of each line from right to left. ``lines`` keeps the
+        original order and ``order`` is reversed.
+    label_set : iterable of str, optional
+        Allowed labels. By default any label is allowed.
+
+    Returns
+    -------
+    Sequence
+
+    Raises
+    ------
+    TypeError
+        If ``data`` is text or a dict.
+    AnnotationError
+        If the items are not all tokens or all pairs, or a label is not allowed.
+
+    Notes
+    -----
+    A list of lists with two strings each is always read as pairs. Use
+    ``Sequence`` for two-token lines.
     """
     if isinstance(data, Sequence):
         return data
@@ -494,7 +769,7 @@ def as_sequence(
     ):
         lines = [[x[0] for x in items]]
         flat = [_label_text(x[1]) for x in items]
-        labels = _align_labels(lines, flat, where, label_set, allow_unknown=True)
+        labels = _align_labels(lines, flat, where, label_set)
     else:
         raise AnnotationError(
             f"{where}: expected only string tokens or only (token, label) pairs"
@@ -523,7 +798,9 @@ def _record_to_sequence(
     if not isinstance(rec, dict):
         if not isinstance(rec, (list, tuple)):
             raise AnnotationError(f"{where}: unsupported record {rec!r}")
-        return as_sequence(rec, name or where, reverse_lines, label_set)
+        seq = as_sequence(rec, where, reverse_lines, label_set)
+        seq.name = name
+        return seq
 
     key = "tokens" if text_col == "text" and "tokens" in rec else text_col
     if key not in rec:
@@ -552,10 +829,17 @@ def _record_to_sequence(
         raise AnnotationError(f"{where}: {key!r} must be a string or a list")
     if has_labels:
         seq.labels = _align_labels(
-            seq.lines, _parse_labels(raw, names), where, label_set, allow_unknown=True
+            seq.lines, _parse_labels(raw, names), where, label_set
         )
     seq.meta = {k: v for k, v in rec.items() if k not in (key, label_col)}
     return seq
+
+
+def _parse_json(text: str, where: str) -> Any:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{where}: invalid JSON ({exc})") from exc
 
 
 def load_json(
@@ -570,15 +854,50 @@ def load_json(
 ) -> List[Sequence]:
     """Load a JSON file (one record or a list of records) or a JSON Lines file.
 
-    A record is an object with ``tokens`` or ``text`` and optional ``labels``, a
-    list of tokens or ``[token, label]`` pairs, or ``token<sep>LABEL`` text.
-    With ``group_col``, each record is an object that holds one token.
+    A record is one of:
+
+    - an object with ``tokens`` (a list, or a list of lines) or ``text``, and
+      optional ``labels``;
+    - a list of tokens or of ``[token, label]`` pairs;
+    - text, with or without ``token<sep>LABEL`` pairs.
+
+    Other keys of an object are kept in ``meta``, and ``id`` gives the name.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        UTF-8 file. ``.jsonl`` files hold one record per line.
+    text_col : str, default "text"
+        Key with the tokens or the text. With the default, ``tokens`` is used
+        first.
+    label_col : str or None, default "labels"
+        Key with the labels. ``null`` in the list is an unknown label.
+    reverse_lines : bool, default False
+        Read the tokens of each line from right to left. ``lines`` keeps the
+        original order and ``order`` is reversed.
+    label_set : iterable of str, optional
+        Allowed labels. By default any label is allowed.
+    sep : str, default "::"
+        Separator between token and label. The last one in each token counts.
+    annotated : bool, optional
+        Whether tokens hold labels. ``False`` keeps tokens that contain ``sep``
+        unchanged and ``True`` requires a label on every token. By default, text
+        is labelled if any token contains ``sep``.
+    group_col : str, optional
+        Key that identifies the sequence when each record holds one token.
+
+    Returns
+    -------
+    list of Sequence
     """
-    with open(path, encoding="utf-8-sig") as f:
+    label_set = _label_tuple(label_set)
+    with _open_text(path) as f:
         if os.fspath(path).lower().endswith(".jsonl"):
-            records = [(n, json.loads(ln)) for n, ln in enumerate(f, 1) if ln.strip()]
+            records = [
+                (n, _parse_json(ln, f"{path}:{n}")) for n, ln in enumerate(f, 1) if ln.strip()
+            ]
         else:
-            data = json.load(f)
+            data = _parse_json(f.read(), os.fspath(path))
             records = list(enumerate(data if isinstance(data, list) else [data]))
     if group_col is not None:
         return _group_rows(
@@ -613,10 +932,26 @@ def load_conll(
 ) -> List[Sequence]:
     """Load CoNLL data: one token per line, with blank lines between sequences.
 
-    ``.conllu`` files use the FORM and UPOS columns. Other files use the first
-    column as the token and the last as the label; one column means unlabelled.
+    ``.conllu`` files use the FORM and UPOS columns, where ``_`` is an unknown
+    label. Other files use the first column as the token and the last as the label;
+    one column means unlabelled, and ``-DOCSTART-`` lines are ignored.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        UTF-8 file. Its extension sets the format.
+    reverse_lines : bool, default False
+        Read the tokens of each line from right to left. ``lines`` keeps the
+        original order and ``order`` is reversed.
+    label_set : iterable of str, optional
+        Allowed labels. By default any label is allowed.
+
+    Returns
+    -------
+    list of Sequence
     """
     conllu = os.fspath(path).lower().endswith(".conllu")
+    label_set = _label_tuple(label_set)
     out: List[Sequence] = []
     rows: List[Tuple[str, Optional[str]]] = []
 
@@ -631,7 +966,7 @@ def load_conll(
         out.append(as_sequence(items, name, reverse_lines, label_set))
         rows.clear()
 
-    with open(path, encoding="utf-8-sig") as f:
+    with _open_text(path) as f:
         for n, raw in enumerate(f, 1):
             line = raw.strip()
             if not line:
@@ -667,25 +1002,75 @@ def load_data(
 ) -> List[Sequence]:
     """Load sequences from files, directories, tables, or in-memory data.
 
-    ``data`` is one item or an iterable of items. Each item is a path to a file
-    or directory, a table (pandas or polars ``DataFrame``, Hugging Face
-    ``Dataset``), a ``Sequence``, a list of tokens, a list of ``(token, label)``
-    pairs, or a dict with ``tokens`` or ``text`` and optional ``labels``. NumPy
-    arrays and series are read as lists.
-    Strings are always paths. Directories are read in sorted filename order,
-    without subdirectories, and files with other extensions are ignored.
+    ``fit``, ``update``, and ``predict`` of every model call this function, with
+    the same options.
 
-    ``y`` gives the labels separately: ``data`` is then a list of token lists and
-    ``y`` a list of label lists.
+    Parameters
+    ----------
+    data : path, table, Sequence, dict, or iterable of these or of lists
+        One item or several. Each item is:
 
-    ``text_col`` and ``label_col`` name the table columns and JSON keys. With
-    ``group_col``, each table row or JSON record holds one token, and rows with
-    the same value in that column form a sequence.
-    ``per_line`` returns one sequence per line of text. ``Sequence`` objects are
-    returned unchanged.
+        - a path to a file (``.ann``, ``.txt``, ``.csv``, ``.tsv``, ``.json``,
+          ``.jsonl``, ``.conll``, ``.conllu``) or directory. Strings are always
+          paths. Directories are read in name order, without subdirectories, and
+          files with other extensions are ignored;
+        - a table: pandas or polars ``DataFrame``, or Hugging Face ``Dataset``;
+        - a ``Sequence``, returned unchanged;
+        - a list or array of tokens or of ``(token, label)`` pairs;
+        - a dict with ``tokens`` or ``text``, and optional ``labels``.
+    y : iterable of lists, optional
+        Labels of each sequence. ``data`` is then a list of token lists.
+    sep : str, default "::"
+        Separator between token and label. The last one in each token counts.
+    text_col : str, default "text"
+        Column or key with the tokens or the text. With the default, ``tokens`` is
+        used first in tables and JSON.
+    label_col : str or None, default "labels"
+        Column or key with the labels. Missing labels are unknown. ``None``
+        ignores the labels of tables, CSV, TSV, and JSON.
+    reverse_lines : bool, default False
+        Read the tokens of each line from right to left. ``lines`` keeps the
+        original order and ``order`` is reversed.
+    per_line : bool, default False
+        Return one sequence per line of text. Does not apply to ``Sequence``
+        objects.
+    label_set : iterable of str, optional
+        Allowed labels. By default any label is allowed.
+    annotated : bool, optional
+        Whether tokens hold labels. ``False`` keeps tokens that contain ``sep``
+        unchanged and ``True`` requires a label on every token. By default, text
+        is labelled if any token contains ``sep``.
+    group_col : str, optional
+        Column or key that identifies the sequence when each row holds one token
+        (tables, CSV, TSV, JSON). A blank value continues the previous sequence.
+
+    Returns
+    -------
+    list of Sequence
+        For files, ``meta["source"]`` is the path.
+
+    Raises
+    ------
+    FileNotFoundError
+        If a path does not exist.
+    TypeError
+        If ``data`` is numeric, or ``y`` is given with files or tables.
+    ValueError
+        If a file type is not supported or its content is not valid. The message
+        names the file and the line, row, or record.
+    AnnotationError
+        If a token or a label is missing, or a label is not allowed. It is a
+        subclass of ``ValueError``.
+
+    Examples
+    --------
+    >>> load_data([[("the", "DET"), ("dog", "NOUN")]])[0].y
+    ['DET', 'NOUN']
+    >>> load_data([["the", "dog"]], [["DET", "NOUN"]])[0].tokens
+    ['the', 'dog']
     """
     _check_sep(sep)
-    allowed = None if label_set is None else tuple(label_set)
+    allowed = _label_tuple(label_set)
 
     def load_file(path: str) -> List[Sequence]:
         ext = os.path.splitext(path)[1].lower()
@@ -737,9 +1122,9 @@ def load_data(
         files = [path]
         if os.path.isdir(path):
             files = [
-                os.path.join(path, fn)
-                for fn in sorted(os.listdir(path))
-                if fn.lower().endswith(SUPPORTED_EXTENSIONS)
+                file
+                for file in (os.path.join(path, fn) for fn in sorted(os.listdir(path)))
+                if file.lower().endswith(SUPPORTED_EXTENSIONS) and not os.path.isdir(file)
             ]
             if not files:
                 raise ValueError(f"{path}: no supported data files found")
@@ -813,7 +1198,27 @@ def load_data(
 
 
 def natural_predictions(seq: Sequence, pred: PySequence[str]) -> List[str]:
-    """Map predictions aligned with ``seq.order`` back to left-to-right line order."""
+    """Put predictions in left-to-right order, line by line.
+
+    Needed only for sequences loaded with ``reverse_lines=True``.
+
+    Parameters
+    ----------
+    seq : Sequence
+        Sequence given to the model.
+    pred : sequence of str
+        Labels returned by ``predict_one``, or one item of ``predict``.
+
+    Returns
+    -------
+    list of str
+        Labels in the order of the tokens in ``seq.lines``.
+
+    Raises
+    ------
+    ValueError
+        If the number of labels is not the number of tokens.
+    """
     if len(pred) != len(seq):
         raise ValueError(
             f"prediction length ({len(pred)}) does not match sequence length ({len(seq)})"
