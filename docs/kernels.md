@@ -10,7 +10,7 @@ The score of a label sequence is the sum of:
 
 ```python
 import numpy as np
-from tn_seq_label import forward_backward, sequence_score, viterbi
+from merotag import forward_backward, sequence_score, viterbi
 
 emis = np.array([[2.0, 0.0], [0.0, 1.0], [0.5, 0.0]])
 trans = np.array([[0.0, 1.0], [0.5, 0.0]])
@@ -107,7 +107,7 @@ Both give the same results, apart from rounding. C runs without the Python globa
 C is compiled when the package is installed. Without a C compiler, the package is installed with Python only. To check which one is in use:
 
 ```python
-from tn_seq_label import resolve_backend
+from merotag import resolve_backend
 
 print(resolve_backend())
 ```
@@ -120,4 +120,4 @@ print(resolve_backend())
 
 `python benchmarks/backends.py` compares the speed of both on your computer.
 
-The C code is in `src/tn_seq_label/_c/`. `kernels.h` describes its functions and conditions.
+The C code is in `src/merotag/_c/`. `kernels.h` describes its functions and conditions.

@@ -8,7 +8,7 @@ import zipfile
 import numpy as np
 import pytest
 
-from tn_seq_label import HMM, MEMM, FeatureConfig, LinearChainCRF
+from merotag import HMM, MEMM, FeatureConfig, LinearChainCRF
 
 MODELS = [HMM, MEMM, LinearChainCRF]
 X = [["the", "dog", "barks"], ["she", "sees", "a", "cat"], ["it", "sleeps"]]

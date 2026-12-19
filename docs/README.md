@@ -1,6 +1,6 @@
-# tn-seq-label documentation
+# merotag documentation
 
-`tn-seq-label` trains models that give a label to each token of a sequence, such as the part of speech of each word in a sentence. It has three models with the same methods.
+`merotag` trains models that give a label to each token of a sequence, such as the part of speech of each word in a sentence. It has three models with the same methods.
 
 | Page | Content |
 | :--- | :--- |
@@ -12,14 +12,14 @@
 | [Model files](model-files.md) | File formats and what each model saves |
 | [Kernels](kernels.md) | The algorithms as functions, and the C backend |
 
-The same information is in the docstrings: `help(LinearChainCRF)`, `help(load_data)`. All names are imported from `tn_seq_label`. Names that start with `_` are internal and may change.
+The same information is in the docstrings: `help(LinearChainCRF)`, `help(load_data)`. All names are imported from `merotag`. Names that start with `_` are internal and may change.
 
 ## First steps
 
 **1. Train.** Data can be in lists, as here, or in [files and tables](data.md):
 
 ```python
-from tn_seq_label import LinearChainCRF
+from merotag import LinearChainCRF
 
 X = [["the", "dog", "barks"], ["she", "sees", "a", "cat"], ["it", "sleeps"]]
 y = [["DET", "NOUN", "VERB"], ["PRON", "VERB", "DET", "NOUN"], ["PRON", "VERB"]]
@@ -36,7 +36,7 @@ assert model.predict([["the", "cat", "barks"]]) == [["DET", "NOUN", "VERB"]]
 **3. Measure** on data that was not used for training. A package such as `seqeval` or the metrics of scikit-learn can also be used with these lists:
 
 ```python
-from tn_seq_label import load_data
+from merotag import load_data
 
 test = load_data([["the", "dog", "sleeps"], ["she", "barks"]], [["DET", "NOUN", "VERB"], ["PRON", "VERB"]])
 pairs = [
@@ -82,7 +82,7 @@ model = LinearChainCRF.load("model.npz")
 3. Do the same with the [features](features.md). For ordinary sentences, start with `FeatureConfig(line_bag=False)`.
 
 ```python
-from tn_seq_label import HMM
+from merotag import HMM
 
 def accuracy_of(model):
     predictions = [label for labels in model.predict(test) for label in labels]

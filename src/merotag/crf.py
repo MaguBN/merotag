@@ -18,7 +18,7 @@ from .kernels import (
 )
 from .persistence import open_state, save_state, state_to_json
 
-_FORMAT = "tn-seq-label-crf/1"
+_FORMAT = "merotag-crf/1"
 
 
 @dataclass

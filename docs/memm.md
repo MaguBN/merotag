@@ -8,7 +8,7 @@ MEMM(C=1.0, max_iter=300, class_weight="balanced", solver="lbfgs",
 First-order maximum entropy Markov model. A logistic regression gives the probability of each label from the [features of the token](features.md) and the previous label. Viterbi then finds the best sequence.
 
 ```python
-from tn_seq_label import MEMM, FeatureConfig
+from merotag import MEMM, FeatureConfig
 
 X = [["the", "dog", "barks"], ["she", "sees", "a", "cat"], ["it", "sleeps"]]
 y = [["DET", "NOUN", "VERB"], ["PRON", "VERB", "DET", "NOUN"], ["PRON", "VERB"]]
@@ -267,7 +267,7 @@ assert loaded.config == model.config
 
 ### `to_dict`
 
-Returns the content of the `.json` file as a `dict`, described in [Model files](model-files.md#memm-format-tn-seq-label-memm1). Raises `RuntimeError` if the model is not fitted.
+Returns the content of the `.json` file as a `dict`, described in [Model files](model-files.md#memm-format-merotag-memm1). Raises `RuntimeError` if the model is not fitted.
 
 ## Attributes
 
@@ -310,7 +310,7 @@ Holds the hyperparameters of a `MEMM`. The values are checked when the model is 
 | `from_dict(d)` | Class method. Creates the object from that `dict`. Missing keys take the defaults |
 
 ```python
-from tn_seq_label import MEMMConfig
+from merotag import MEMMConfig
 
 config = MEMMConfig(C=10, features=FeatureConfig(window=1))
 assert MEMM(config=config).config == config

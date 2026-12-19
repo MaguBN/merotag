@@ -37,7 +37,7 @@ def resolve_backend(backend: str = "auto") -> str:
         return "python" if _ckernels is None else "c"
     if backend == "c" and _ckernels is None:
         raise RuntimeError(
-            "the C kernels are not compiled; reinstall tn-seq-label with a C "
+            "the C kernels are not compiled; reinstall merotag with a C "
             "compiler or use backend='python'"
         )
     return backend

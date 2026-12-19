@@ -14,8 +14,8 @@
    the arrays. The functions keep no global state, so they can run in parallel.
 
    They return 0, or -1 if memory is not available. */
-#ifndef TN_SEQ_LABEL_KERNELS_H
-#define TN_SEQ_LABEL_KERNELS_H
+#ifndef MEROTAG_KERNELS_H
+#define MEROTAG_KERNELS_H
 
 #include <stddef.h>
 

@@ -39,7 +39,7 @@ A single sequence must also be inside a list:
 With `y`, `data` is a list of token lists and `y` a list of label lists. Labels can also be text, such as `"DET NOUN"`.
 
 ```python
-from tn_seq_label import load_data
+from merotag import load_data
 
 tokens = load_data([["the", "dog"], ["it", "barks"]])
 pairs = load_data([[("the", "DET"), ("dog", "NOUN")]])
@@ -185,7 +185,7 @@ Sequence of tokens grouped by line.
 Lines matter to the [features](features.md) of `MEMM` and `LinearChainCRF`, which describe the line and the lines next to it. `HMM` reads the tokens one after another.
 
 ```python
-from tn_seq_label import Sequence
+from merotag import Sequence
 
 seq = Sequence([["the", "dog"], ["it", "barks"]], [["DET", "NOUN"], ["PRON", None]])
 assert seq.tokens == ["the", "dog", "it", "barks"]
@@ -206,7 +206,7 @@ parse_ann_text(text, name="", reverse_lines=False, label_set=None,
 Reads one `Sequence` from text. `name` is used in error messages. `require_labels=True` raises an error if the text has no labels.
 
 ```python
-from tn_seq_label import parse_ann_text
+from merotag import parse_ann_text
 
 assert parse_ann_text("the::DET dog::NOUN").y == ["DET", "NOUN"]
 assert parse_ann_text("std::sort", annotated=False).tokens == ["std::sort"]
@@ -223,7 +223,7 @@ Converts one list of tokens or pairs to a `Sequence` with one line. `predict_one
 A list of lists with two strings each is always read as `(token, label)` pairs. For lines with two tokens, use `Sequence`.
 
 ```python
-from tn_seq_label import as_sequence
+from merotag import as_sequence
 
 assert as_sequence(["the", "dog"]).tokens == ["the", "dog"]
 assert as_sequence([("the", "DET"), ("dog", None)]).y == ["DET", None]
@@ -258,7 +258,7 @@ Loads one CSV file in the [format above](#file-formats). `delimiter` is the char
 
 ```python
 from pathlib import Path
-from tn_seq_label import load_csv
+from merotag import load_csv
 
 Path("semicolon.csv").write_text("text;labels\nthe dog;DET NOUN\n")
 assert load_csv("semicolon.csv", delimiter=";")[0].y == ["DET", "NOUN"]
@@ -290,7 +290,7 @@ natural_predictions(seq, pred)
 Puts the predictions `pred` of `seq` in left-to-right order. Needed only with `reverse_lines=True`.
 
 ```python
-from tn_seq_label import HMM, natural_predictions
+from merotag import HMM, natural_predictions
 
 data = [[("the", "DET"), ("dog", "NOUN")]]
 seqs = load_data(data, reverse_lines=True)

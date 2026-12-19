@@ -1,4 +1,4 @@
-/* Python interface of the kernels: tn_seq_label._ckernels.
+/* Python interface of the kernels: merotag._ckernels.
 
    Arrays are read and written through the buffer protocol, so NumPy is not
    needed to compile. This file checks the shape, type, alignment, and overlap of
@@ -223,7 +223,7 @@ static PyModuleDef_Slot slots[] = {
 
 static struct PyModuleDef module = {
     PyModuleDef_HEAD_INIT,
-    .m_name = "tn_seq_label._ckernels",
+    .m_name = "merotag._ckernels",
     .m_doc = "Forward-backward and Viterbi in C.",
     .m_methods = methods,
     .m_slots = slots,

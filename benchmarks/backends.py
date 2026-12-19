@@ -8,8 +8,8 @@ import warnings
 
 import numpy as np
 
-from tn_seq_label import HMM, MEMM, LinearChainCRF, Sequence
-from tn_seq_label import forward_backward_batch, viterbi
+from merotag import HMM, MEMM, LinearChainCRF, Sequence
+from merotag import forward_backward_batch, viterbi
 
 MAX_ITER = 30
 

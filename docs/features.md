@@ -27,7 +27,7 @@ Raises `TypeError` if a value has another type, and `ValueError` if `window` is 
 | `from_dict(d)` | Class method. Creates the object from that `dict`. Missing keys take the defaults, and unknown keys raise `ValueError` |
 
 ```python
-from tn_seq_label import FeatureConfig, LinearChainCRF, MEMM
+from merotag import FeatureConfig, LinearChainCRF, MEMM
 
 memm = MEMM(features=FeatureConfig(identity_only=True))
 crf = LinearChainCRF(features=FeatureConfig(window=1, affixes=(1, 2, 3)))
@@ -95,7 +95,7 @@ Follows words through the sequence.
 Use an expression for names that are defined in the sequence, such as variables in source code:
 
 ```python
-from tn_seq_label import Sequence, sequence_features
+from merotag import Sequence, sequence_features
 
 seq = Sequence([["var1", "=", "input"], ["var2", "=", "var1"], ["print", "var2"]])
 cfg = FeatureConfig(word_tracking=r"var\d+")
@@ -170,7 +170,7 @@ sequence_features(seq, cfg=FeatureConfig())
 Returns the features of every token of the `Sequence` `seq`: a list of lists of strings, in the order of `seq.order`.
 
 ```python
-from tn_seq_label import as_sequence, sequence_features
+from merotag import as_sequence, sequence_features
 
 features = sequence_features(as_sequence(["the", "dogs"]))
 assert "suf2=gs" in features[1] and "w-1=the" in features[1]
@@ -214,7 +214,7 @@ Gives a column number to each feature. Models create one in `index`.
 | `copy()` | A new index | Independent copy |
 
 ```python
-from tn_seq_label import FeatureIndex
+from merotag import FeatureIndex
 
 index = FeatureIndex().fit([features])
 assert index.transform(features).shape == (2, len(index))

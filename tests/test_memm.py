@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from sklearn.linear_model import LogisticRegression
 
-from tn_seq_label import (
+from merotag import (
     MEMM,
     FeatureConfig,
     MEMMConfig,
@@ -15,8 +15,8 @@ from tn_seq_label import (
     parse_ann_text,
     sequence_features,
 )
-from tn_seq_label import memm as memm_module
-from tn_seq_label.kernels import _normalise
+from merotag import memm as memm_module
+from merotag.kernels import _normalise
 
 
 def _toy_sequences():

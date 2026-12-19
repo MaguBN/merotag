@@ -1,4 +1,4 @@
-# tn-seq-label
+# merotag
 
 Traditional NLP models for sequence labelling (**HMM**, **MEMM**, and **Linear-Chain CRF**), providing a unified Python interface to train, save, load, and run inference on token sequences.
 
@@ -12,20 +12,20 @@ Traditional NLP models for sequence labelling (**HMM**, **MEMM**, and **Linear-C
 
 ## Documentation
 
-The [documentation](https://github.com/MaguBN/tn-seq-label/blob/main/docs/README.md) describes every class, function, parameter, and attribute. Each model has a page that explains its hyperparameters, with their effect on real data:
+The [documentation](https://github.com/MaguBN/merotag/blob/main/docs/README.md) describes every class, function, parameter, and attribute. Each model has a page that explains its hyperparameters, with their effect on real data:
 
-- [HMM](https://github.com/MaguBN/tn-seq-label/blob/main/docs/hmm.md)
-- [MEMM](https://github.com/MaguBN/tn-seq-label/blob/main/docs/memm.md)
-- [Linear-Chain CRF](https://github.com/MaguBN/tn-seq-label/blob/main/docs/crf.md)
-- [Data](https://github.com/MaguBN/tn-seq-label/blob/main/docs/data.md)
-- [Features](https://github.com/MaguBN/tn-seq-label/blob/main/docs/features.md)
-- [Model files](https://github.com/MaguBN/tn-seq-label/blob/main/docs/model-files.md)
-- [Kernels](https://github.com/MaguBN/tn-seq-label/blob/main/docs/kernels.md)
+- [HMM](https://github.com/MaguBN/merotag/blob/main/docs/hmm.md)
+- [MEMM](https://github.com/MaguBN/merotag/blob/main/docs/memm.md)
+- [Linear-Chain CRF](https://github.com/MaguBN/merotag/blob/main/docs/crf.md)
+- [Data](https://github.com/MaguBN/merotag/blob/main/docs/data.md)
+- [Features](https://github.com/MaguBN/merotag/blob/main/docs/features.md)
+- [Model files](https://github.com/MaguBN/merotag/blob/main/docs/model-files.md)
+- [Kernels](https://github.com/MaguBN/merotag/blob/main/docs/kernels.md)
 
 ## Structure
 
 ```text
-src/tn_seq_label/
+src/merotag/
 ├── __init__.py   # Public package exports
 ├── io.py         # Sequence dataclass, data loading (files, tables, in-memory), label validation
 ├── features.py   # Sparse feature extraction (FeatureConfig, FeatureIndex) for MEMM and CRF
@@ -59,7 +59,7 @@ setup.py          # Compiles the C code
 ## Installation
 
 ```bash
-pip install tn-seq-label
+pip install merotag
 ```
 
 Python 3.11 or later is required. An installation from source compiles the C code. Without a C compiler, the package is installed with Python only.
@@ -73,7 +73,7 @@ pip install -e ".[dev]"
 ## Usage (Train, Save, Execute)
 
 ```python
-from tn_seq_label import HMM, MEMM, LinearChainCRF, parse_ann_text
+from merotag import HMM, MEMM, LinearChainCRF, parse_ann_text
 
 train = [
     parse_ann_text("the::DET dog::NOUN barks::VERB"),
@@ -108,9 +108,9 @@ crf_marginals = crf_loaded.marginals(sample)
 | :--- | :--- |
 | `.json` | Readable text; the largest files |
 | `.npz` | Compressed NumPy arrays |
-| `.safetensors` | Fastest to save and load; requires `pip install "tn-seq-label[safetensors]"` |
+| `.safetensors` | Fastest to save and load; requires `pip install "merotag[safetensors]"` |
 
-All formats hold the same parameters. `load` does not execute code from the file and checks its content; see [files from other people](https://github.com/MaguBN/tn-seq-label/blob/main/docs/model-files.md#files-from-other-people).
+All formats hold the same parameters. `load` does not execute code from the file and checks its content; see [files from other people](https://github.com/MaguBN/merotag/blob/main/docs/model-files.md#files-from-other-people).
 
 ### Continue training
 
@@ -153,7 +153,7 @@ Model files do not depend on the backend. `python benchmarks/backends.py` compar
 - `line_flow`: adds the words of earlier lines.
 
 ```python
-from tn_seq_label import FeatureConfig
+from merotag import FeatureConfig
 
 features = FeatureConfig(word_tracking=True, line_flow=True)
 memm = MEMM(features=features)
@@ -242,7 +242,7 @@ Options for `fit`, `update`, `predict`, and `load_data`:
 - `reverse_lines`: reverse the token order within each line. Default `False`.
 
 ```python
-from tn_seq_label import load_data
+from merotag import load_data
 
 # train.txt: the/DET dog/NOUN barks/VERB
 model = HMM().fit("train.txt", sep="/", per_line=True)
@@ -266,4 +266,4 @@ The version is in `pyproject.toml`. When a pull request that changes it is merge
 
 ## License
 
-Apache License 2.0. See [LICENSE](https://github.com/MaguBN/tn-seq-label/blob/main/LICENSE).
+Apache License 2.0. See [LICENSE](https://github.com/MaguBN/merotag/blob/main/LICENSE).

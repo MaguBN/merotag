@@ -17,7 +17,7 @@ from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
 from .kernels import resolve_backend, viterbi
 from .persistence import open_state, save_state, state_to_json
 
-_FORMAT = "tn-seq-label-memm/1"
+_FORMAT = "merotag-memm/1"
 
 # Solvers that train one multinomial model for all labels
 _SOLVERS = ("lbfgs", "newton-cg", "sag", "saga")

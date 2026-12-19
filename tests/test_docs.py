@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-import tn_seq_label
-from tn_seq_label import (
+import merotag
+from merotag import (
     HMM,
     MEMM,
     FeatureConfig,
@@ -23,7 +23,7 @@ from tn_seq_label import (
 ROOT = Path(__file__).parent.parent
 PAGES = sorted((ROOT / "docs").glob("*.md"))
 TEXT = {path: path.read_text(encoding="utf-8") for path in PAGES}
-PUBLIC = {name: getattr(tn_seq_label, name) for name in tn_seq_label.__all__}
+PUBLIC = {name: getattr(merotag, name) for name in merotag.__all__}
 MODELS = [HMM, MEMM, LinearChainCRF]
 
 
@@ -100,7 +100,7 @@ def test_examples_in_the_readme_run(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("module", ["io", "features", "kernels", "hmm", "memm", "crf"])
 def test_examples_in_the_docstrings_run(module):
-    result = doctest.testmod(importlib.import_module(f"tn_seq_label.{module}"))
+    result = doctest.testmod(importlib.import_module(f"merotag.{module}"))
     assert result.failed == 0
 
 

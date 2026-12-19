@@ -1,7 +1,7 @@
 """Tests for sequence I/O, label validation, and prediction alignment."""
 import pytest
 
-from tn_seq_label import (
+from merotag import (
     AnnotationError,
     load_ann_dir,
     load_ann_file,

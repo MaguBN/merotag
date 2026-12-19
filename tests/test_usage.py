@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tn_seq_label import (
+from merotag import (
     HMM,
     MEMM,
     CRFConfig,

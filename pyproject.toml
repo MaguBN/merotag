@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tn-seq-label"
+name = "merotag"
 version = "0.1.0rc1"
 description = "Traditional NLP sequence labelling models (HMM, MEMM, CRF) for training, saving, and executing."
 readme = "README.md"
@@ -35,9 +35,9 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/MaguBN/tn-seq-label"
-Documentation = "https://github.com/MaguBN/tn-seq-label/blob/main/docs/README.md"
-Issues = "https://github.com/MaguBN/tn-seq-label/issues"
+Repository = "https://github.com/MaguBN/merotag"
+Documentation = "https://github.com/MaguBN/merotag/blob/main/docs/README.md"
+Issues = "https://github.com/MaguBN/merotag/issues"
 
 [project.optional-dependencies]
 safetensors = [
@@ -58,7 +58,7 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-tn_seq_label = ["py.typed"]
+merotag = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -71,7 +71,7 @@ skip = ["*-musllinux_*"]  # scikit-learn has no wheels for it
 test-requires = ["pytest"]
 test-environment = { PIP_ONLY_BINARY = ":all:" }
 test-command = [
-    """python -c "from tn_seq_label import resolve_backend; resolve_backend('c')" """,
+    """python -c "from merotag import resolve_backend; resolve_backend('c')" """,
     """python -m pytest -o pythonpath= -m "not speed" "{project}/tests" """,
 ]
 

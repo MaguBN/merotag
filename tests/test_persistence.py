@@ -6,8 +6,8 @@ import pytest
 from scipy import sparse
 from scipy.optimize import check_grad
 
-from tn_seq_label import HMM, MEMM, FeatureConfig, LinearChainCRF, load_data
-from tn_seq_label import crf as crf_module, memm as memm_module
+from merotag import HMM, MEMM, FeatureConfig, LinearChainCRF, load_data
+from merotag import crf as crf_module, memm as memm_module
 
 MODELS = [HMM, MEMM, LinearChainCRF]
 EXTENSIONS = ["json", "npz", "safetensors"]
@@ -194,11 +194,11 @@ def test_wrong_files_are_rejected(tmp_path):
             model.save(tmp_path / name)
     for ext in ("json", "npz"):
         model.save(tmp_path / f"hmm.{ext}")
-        with pytest.raises(ValueError, match="expected format 'tn-seq-label-crf/1'"):
+        with pytest.raises(ValueError, match="expected format 'merotag-crf/1'"):
             LinearChainCRF.load(tmp_path / f"hmm.{ext}")
     (tmp_path / "list.json").write_text(json.dumps([1]), encoding="utf-8")
     with pytest.raises(ValueError, match="expected format"):
         HMM.load(tmp_path / "list.json")
     np.savez(tmp_path / "other.npz", W=np.ones(2))
-    with pytest.raises(ValueError, match="not a tn-seq-label model file"):
+    with pytest.raises(ValueError, match="not a merotag model file"):
         HMM.load(tmp_path / "other.npz")

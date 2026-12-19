@@ -6,12 +6,12 @@
 | :--- | :--- | :--- |
 | `.json` | Text, with arrays as nested lists | To read or to use in other languages. The largest files |
 | `.npz` | Compressed NumPy arrays | Smallest files |
-| `.safetensors` | Arrays without compression | Fastest. Requires `pip install "tn-seq-label[safetensors]"` |
+| `.safetensors` | Arrays without compression | Fastest. Requires `pip install "merotag[safetensors]"` |
 
 All formats hold the same values with full precision. Other extensions raise `ValueError`.
 
 ```python
-from tn_seq_label import LinearChainCRF
+from merotag import LinearChainCRF
 
 crf = LinearChainCRF().fit([["the", "dog"]], [["DET", "NOUN"]])
 crf.save("crf.npz")
@@ -43,7 +43,7 @@ assert options.word_tracking is False and not options.line_flow and options.wind
 
 Every file has `format` (the kind of file and its version), `labels`, and the hyperparameters.
 
-### `HMM`: format `tn-seq-label-hmm/1`
+### `HMM`: format `merotag-hmm/1`
 
 | Name | Shape | Description |
 | :--- | :--- | :--- |
@@ -55,7 +55,7 @@ Every file has `format` (the kind of file and its version), `labels`, and the hy
 
 The probabilities are computed from the counts when the file is loaded.
 
-### `MEMM`: format `tn-seq-label-memm/1`
+### `MEMM`: format `merotag-memm/1`
 
 | Name | Shape | Description |
 | :--- | :--- | :--- |
@@ -65,7 +65,7 @@ The probabilities are computed from the counts when the file is loaded.
 | `b` | `(n_labels,)` | Constant terms |
 | `config` | dict | `MEMMConfig` values |
 
-### `LinearChainCRF`: format `tn-seq-label-crf/1`
+### `LinearChainCRF`: format `merotag-crf/1`
 
 | Name | Shape | Description |
 | :--- | :--- | :--- |
@@ -87,7 +87,7 @@ with np.load("crf.npz") as data:
     W = data["W"]
     meta = json.loads(data["__meta__"].tobytes())
 assert W.shape == (len(meta["attributes"]), len(meta["labels"]))
-assert meta["format"] == "tn-seq-label-crf/1"
+assert meta["format"] == "merotag-crf/1"
 ```
 
 `to_dict()` returns the content of the `.json` file as a dict:

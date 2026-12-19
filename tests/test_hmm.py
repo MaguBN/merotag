@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from tn_seq_label import HMM, HMMConfig, Sequence, parse_ann_text
+from merotag import HMM, HMMConfig, Sequence, parse_ann_text
 
 
 def _toy_sequences():

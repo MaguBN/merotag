@@ -8,7 +8,7 @@ LinearChainCRF(c2=1.0, max_iter=300, tol=1e-6, min_count=1, features=None,
 First-order linear-chain conditional random field. It gives a probability to the whole label sequence, from the [features of the tokens](features.md) and the pairs of labels that are next to each other.
 
 ```python
-from tn_seq_label import FeatureConfig, LinearChainCRF
+from merotag import FeatureConfig, LinearChainCRF
 
 X = [["the", "dog", "barks"], ["she", "sees", "a", "cat"], ["it", "sleeps"]]
 y = [["DET", "NOUN", "VERB"], ["PRON", "VERB", "DET", "NOUN"], ["PRON", "VERB"]]
@@ -311,7 +311,7 @@ assert loaded.config == model.config
 
 ### `to_dict`
 
-Returns the content of the `.json` file as a `dict`, described in [Model files](model-files.md#linearchaincrf-format-tn-seq-label-crf1). Raises `RuntimeError` if the model is not fitted.
+Returns the content of the `.json` file as a `dict`, described in [Model files](model-files.md#linearchaincrf-format-merotag-crf1). Raises `RuntimeError` if the model is not fitted.
 
 ## Attributes
 
@@ -352,7 +352,7 @@ Holds the hyperparameters of a `LinearChainCRF`. The values are checked when the
 | `from_dict(d)` | Class method. Creates the object from that `dict`. Missing keys take the defaults |
 
 ```python
-from tn_seq_label import CRFConfig
+from merotag import CRFConfig
 
 config = CRFConfig(c2=0.1, features=FeatureConfig(window=1))
 assert LinearChainCRF(config=config).config == config
