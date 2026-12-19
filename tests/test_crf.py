@@ -6,7 +6,7 @@ import pytest
 from scipy import sparse
 from scipy.special import logsumexp
 
-from tn_seq_label import (
+from merotag import (
     CRFConfig,
     FeatureConfig,
     LinearChainCRF,
@@ -18,7 +18,7 @@ from tn_seq_label import (
     token_class,
     viterbi,
 )
-from tn_seq_label import crf as crf_module
+from merotag import crf as crf_module
 
 RNG = np.random.default_rng(0)
 

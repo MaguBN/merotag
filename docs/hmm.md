@@ -7,7 +7,7 @@ HMM(alpha=1.0, config=None, backend="auto")
 First-order hidden Markov model. It learns by counting, so training is one pass over the data. It uses only the token itself: prefixes, capital letters, and neighbouring tokens are not seen.
 
 ```python
-from tn_seq_label import HMM
+from merotag import HMM
 
 X = [["the", "dog", "barks"], ["she", "sees", "a", "cat"], ["it", "sleeps"]]
 y = [["DET", "NOUN", "VERB"], ["PRON", "VERB", "DET", "NOUN"], ["PRON", "VERB"]]
@@ -188,7 +188,7 @@ assert loaded.predict_one(["the", "cat"]) == ["DET", "NOUN"]
 
 ### `to_dict`
 
-Returns the content of the `.json` file as a `dict`, described in [Model files](model-files.md#hmm-format-tn-seq-label-hmm1). Raises `RuntimeError` if the model is not fitted.
+Returns the content of the `.json` file as a `dict`, described in [Model files](model-files.md#hmm-format-merotag-hmm1). Raises `RuntimeError` if the model is not fitted.
 
 ## Attributes
 
@@ -237,7 +237,7 @@ Holds the hyperparameters of an `HMM`. The values are checked when the model is 
 | `from_dict(d)` | Class method. Creates the object from that `dict`. Missing keys take the defaults |
 
 ```python
-from tn_seq_label import HMMConfig
+from merotag import HMMConfig
 
 config = HMMConfig(alpha=0.1)
 assert HMM(config=config).config == config

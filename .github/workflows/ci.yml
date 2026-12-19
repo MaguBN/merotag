@@ -62,7 +62,7 @@ jobs:
       - name: Install
         run: python -m pip install ".[dev]"
       - name: Check that the C code is compiled
-        run: python -c "from tn_seq_label import resolve_backend; resolve_backend('c')"
+        run: python -c "from merotag import resolve_backend; resolve_backend('c')"
       - name: Test the installed package
         run: python -m pytest -o pythonpath=
 
@@ -105,7 +105,7 @@ jobs:
         run: |
           python - <<'EOF'
           import os, sys, sysconfig
-          from tn_seq_label import resolve_backend
+          from merotag import resolve_backend
 
           assert resolve_backend() == os.environ["BACKEND"], resolve_backend()
           if sysconfig.get_config_var("Py_GIL_DISABLED"):
@@ -132,10 +132,10 @@ jobs:
           python -m pip install "$(echo dist/*.tar.gz)[dev]"
           tar xzf dist/*.tar.gz -C "$RUNNER_TEMP"
       - name: Check that the C code is compiled
-        run: python -c "from tn_seq_label import resolve_backend; resolve_backend('c')"
+        run: python -c "from merotag import resolve_backend; resolve_backend('c')"
       - name: Run the tests of the source package
         run: |
-          cd "$RUNNER_TEMP"/tn_seq_label-*
+          cd "$RUNNER_TEMP"/merotag-*
           python -m pytest -o pythonpath=
 
   sanitizers:
@@ -161,5 +161,5 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0  # Python does not free everything on exit
         run: |
           export LD_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)"
-          PYTHONPATH=src python -c "from tn_seq_label import resolve_backend; resolve_backend('c')"
+          PYTHONPATH=src python -c "from merotag import resolve_backend; resolve_backend('c')"
           python -m pytest

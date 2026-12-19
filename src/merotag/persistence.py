@@ -37,7 +37,7 @@ def _safetensors() -> Any:
         import safetensors.numpy as module
     except ImportError as exc:
         raise ImportError(
-            "the .safetensors format requires: pip install tn-seq-label[safetensors]"
+            "the .safetensors format requires: pip install merotag[safetensors]"
         ) from exc
     return module
 
@@ -179,7 +179,7 @@ def _open_content(path: PathLike, ext: str) -> Iterator[Tuple[Any, _ReadArray]]:
             raise ValueError("the file is empty")
         arrays = load_file(os.fspath(path))
         if _META not in arrays:
-            raise ValueError("not a tn-seq-label model file")
+            raise ValueError("not a merotag model file")
         read = reader(arrays)
         yield json.loads(read(_META, _check_meta).tobytes()), read
         return
@@ -187,7 +187,7 @@ def _open_content(path: PathLike, ext: str) -> Iterator[Tuple[Any, _ReadArray]]:
         try:
             with zipfile.ZipFile(file) as archive:
                 if f"{_META}.npy" not in archive.namelist():
-                    raise ValueError("not a tn-seq-label model file")
+                    raise ValueError("not a merotag model file")
                 info = archive.getinfo(f"{_META}.npy")
                 # Different names cannot be compressed this much
                 if info.file_size > max(_MAX_SMALL_META, 100 * info.compress_size):

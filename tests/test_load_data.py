@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from tn_seq_label import (
+from merotag import (
     HMM,
     MEMM,
     AnnotationError,

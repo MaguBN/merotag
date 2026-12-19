@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from tn_seq_label import (
+from merotag import (
     HMM,
     MEMM,
     AnnotationError,

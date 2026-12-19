@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy import sparse
 
-from tn_seq_label import (
+from merotag import (
     HMM,
     MEMM,
     AnnotationError,

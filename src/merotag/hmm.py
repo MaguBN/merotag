@@ -13,7 +13,7 @@ from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
 from .kernels import resolve_backend, viterbi
 from .persistence import open_state, save_state, state_to_json
 
-_FORMAT = "tn-seq-label-hmm/1"
+_FORMAT = "merotag-hmm/1"
 
 
 def _copy_counts(counts: Dict[str, Counter]) -> Dict[str, Counter]:

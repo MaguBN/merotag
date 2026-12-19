@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 from scipy.special import logsumexp
 
-from tn_seq_label import HMM, MEMM, FeatureConfig, LinearChainCRF, kernels
-from tn_seq_label import forward_backward_batch, resolve_backend, sequence_score, viterbi
+from merotag import HMM, MEMM, FeatureConfig, LinearChainCRF, kernels
+from merotag import forward_backward_batch, resolve_backend, sequence_score, viterbi
 
 needs_c = pytest.mark.skipif(kernels._ckernels is None, reason="C kernels not compiled")
 BACKENDS = pytest.mark.parametrize(

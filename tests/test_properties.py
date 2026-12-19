@@ -15,7 +15,7 @@ import pytest
 from scipy.optimize import minimize
 from scipy.special import logsumexp, softmax
 
-from tn_seq_label import (
+from merotag import (
     HMM,
     MEMM,
     FeatureConfig,
@@ -285,12 +285,12 @@ def test_difficult_text_survives_a_model_file(tmp_path, model_cls, ext):
 def test_training_is_the_same_in_every_process():
     """Python orders sets of strings differently in each process."""
     code = (
-        "import json, random; from tn_seq_label import *\n"
+        "import json, random; from merotag import *\n"
         "r = random.Random(1); X = [r.choices('abcdefgh', k=6) for _ in range(20)]\n"
         "Y = [r.choices('XYZ', k=6) for _ in range(20)]\n"
         "for m in (HMM, MEMM, LinearChainCRF): print(json.dumps(m().fit(X, Y).to_dict()))"
     )
-    source = str(Path(sys.modules["tn_seq_label"].__file__).parent.parent)
+    source = str(Path(sys.modules["merotag"].__file__).parent.parent)
     results = [
         subprocess.run(
             [sys.executable, "-c", code],

@@ -1,7 +1,7 @@
 """Tests of the exact features, written by hand from docs/features.md."""
 import pytest
 
-from tn_seq_label import FeatureConfig, Sequence, sequence_features
+from merotag import FeatureConfig, Sequence, sequence_features
 
 TWO_LINES = Sequence([["The", "old", "dog"], ["it", "barks"]])
 TOKEN = {
