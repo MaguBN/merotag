@@ -59,10 +59,16 @@ setup.py          # Compiles the C code
 ## Installation
 
 ```bash
-pip install -e ".[dev]"
+pip install tn-seq-label
 ```
 
-The installation compiles the C code. Without a C compiler, the package is installed with Python only. Run the command again after changing a file in `_c/`.
+Python 3.10 or later is required. An installation from source compiles the C code. Without a C compiler, the package is installed with Python only.
+
+To develop the package, run this in a copy of the repository, and again after changing a file in `_c/`:
+
+```bash
+pip install -e ".[dev]"
+```
 
 ## Usage (Train, Save, Execute)
 
@@ -256,4 +262,4 @@ GitHub Actions runs the tests on Linux, Windows, and macOS with Python 3.10 to 3
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](https://github.com/MaguBN/tn-seq-label/blob/main/LICENSE).
