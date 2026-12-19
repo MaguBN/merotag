@@ -11,7 +11,7 @@ import numpy as np
 
 from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
 from .kernels import resolve_backend, viterbi
-from .persistence import load_state, save_state, state_to_json
+from .persistence import open_state, save_state, state_to_json
 
 _FORMAT = "tn-seq-label-hmm/1"
 
@@ -381,19 +381,30 @@ class HMM:
         Raises
         ------
         ValueError
-            If the file does not hold a model of this class.
+            If the file does not hold a valid model of this class.
         """
-        d = load_state(path, _FORMAT)
-        model = cls(config=HMMConfig.from_dict(d["config"]), backend=backend)
-        labels, vocabulary = d["labels"], d["vocabulary"]
-        start = np.asarray(d["start_counts"]).tolist()
-        trans = np.asarray(d["transition_counts"]).tolist()
-        columns = ("emission_tokens", "emission_labels", "emission_counts")
-        trans_counts = defaultdict(
-            Counter, {a: Counter(dict(zip(labels, row))) for a, row in zip(labels, trans)}
-        )
-        emit: Dict[str, Counter] = defaultdict(Counter)
-        for tok, lab, count in zip(*(np.asarray(d[c]).tolist() for c in columns)):
-            emit[labels[lab]][vocabulary[tok]] = count
-        model._estimate(Counter(dict(zip(labels, start))), trans_counts, emit)
+        backend = resolve_backend(backend)
+        with open_state(path, _FORMAT) as file:
+            model = cls(config=HMMConfig.from_dict(file.options("config")), backend=backend)
+            labels, vocabulary = file.labels(), file.names("vocabulary")
+            n, size = len(labels), len(labels) * len(vocabulary)
+            start = file.integers("start_counts", (n,)).tolist()
+            trans = file.integers("transition_counts", (n, n)).tolist()
+            tokens = file.integers("emission_tokens", (size,), len(vocabulary)).tolist()
+            ids = file.integers("emission_labels", (size,), n).tolist()
+            counts = file.integers("emission_counts", (size,)).tolist()
+            emit: Dict[str, Counter] = defaultdict(Counter)
+            for tok, lab, count in zip(tokens, ids, counts):
+                emit[labels[lab]][vocabulary[tok]] = count
+            if len(start) != n or not (
+                len(tokens) == len(ids) == len(counts) == sum(map(len, emit.values()))
+            ):
+                raise ValueError("the counts have different sizes or repeated values")
+            if sorted(emit) != labels:
+                raise ValueError("labels must be sorted and have at least one token")
+            trans_counts = defaultdict(
+                Counter,
+                {a: Counter(dict(zip(labels, row))) for a, row in zip(labels, trans)},
+            )
+            model._estimate(Counter(dict(zip(labels, start))), trans_counts, emit)
         return model

@@ -19,12 +19,12 @@ FeatureConfig(window=2, affixes=(2, 3), line_bag=True, cross_line=True,
 | [`line_flow`](#line_flow) | `bool` | `False` | Words of all earlier lines |
 | [`identity_only`](#identity_only) | `bool` | `False` | Only the token. The options above are ignored |
 
-Raises `ValueError` if `window` is negative, a length in `affixes` is below 1, or `word_tracking` is not a valid expression. The options are also attributes of the object, with `affixes` as a tuple.
+Raises `TypeError` if a value has another type, and `ValueError` if `window` is negative, a length in `affixes` is below 1, or `word_tracking` is not a valid expression. The options are also attributes of the object, with `affixes` as a tuple.
 
 | Method | Description |
 | :--- | :--- |
 | `to_dict()` | Returns the values as a `dict` that can be written as JSON |
-| `from_dict(d)` | Class method. Creates the object from that `dict`. Missing keys take the defaults |
+| `from_dict(d)` | Class method. Creates the object from that `dict`. Missing keys take the defaults, and unknown keys raise `ValueError` |
 
 ```python
 from tn_seq_label import FeatureConfig, LinearChainCRF, MEMM

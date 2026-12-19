@@ -15,7 +15,7 @@ from sklearn.linear_model import LogisticRegression
 from .features import FeatureConfig, FeatureIndex, resize, sequence_features
 from .io import DEFAULT_SEP, Sequence, as_sequence, load_data
 from .kernels import resolve_backend, viterbi
-from .persistence import load_state, save_state, state_to_json
+from .persistence import open_state, save_state, state_to_json
 
 _FORMAT = "tn-seq-label-memm/1"
 
@@ -491,14 +491,15 @@ class MEMM:
         Raises
         ------
         ValueError
-            If the file does not hold a model of this class.
+            If the file does not hold a valid model of this class.
         """
-        d = load_state(path, _FORMAT)
-        model = cls(config=MEMMConfig.from_dict(d["config"]), backend=backend)
-        model.labels = list(d["labels"])
-        model.index.attr2id = {a: k for k, a in enumerate(d["attributes"])}
-        n_attrs, n_labels = len(d["attributes"]), len(model.labels)
-        model.W = np.asarray(d["W"], dtype=float).reshape(n_attrs, n_labels)
-        model.P = np.asarray(d["P"], dtype=float).reshape(n_labels + 1, n_labels)
-        model.b = np.asarray(d["b"], dtype=float)
+        backend = resolve_backend(backend)
+        with open_state(path, _FORMAT) as file:
+            model = cls(config=MEMMConfig.from_dict(file.options("config")), backend=backend)
+            model.labels = file.labels()
+            model.index.attr2id = {a: k for k, a in enumerate(file.names("attributes"))}
+            n_labels = len(model.labels)
+            model.W = file.weights("W", (len(model.index), n_labels))
+            model.P = file.weights("P", (n_labels + 1, n_labels))
+            model.b = file.weights("b", (n_labels,))
         return model

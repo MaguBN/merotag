@@ -1,9 +1,10 @@
 """Feature extraction and sparse feature indexing for sequence labelling."""
 from __future__ import annotations
 
+import operator
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from functools import lru_cache
 from itertools import chain, repeat
 from typing import Dict, Iterable, List, Optional, Tuple, Union
@@ -89,6 +90,8 @@ class FeatureConfig:
 
     Raises
     ------
+    TypeError
+        If a value does not have the type above.
     ValueError
         If ``window`` is negative, a length in ``affixes`` is below 1, or
         ``word_tracking`` is not a valid expression.
@@ -103,7 +106,13 @@ class FeatureConfig:
     identity_only: bool = False
 
     def __post_init__(self) -> None:
-        self.affixes = tuple(self.affixes)
+        self.window = operator.index(self.window)
+        self.affixes = tuple(operator.index(k) for k in self.affixes)
+        for name in ("line_bag", "cross_line", "line_flow", "identity_only"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be True or False")
+        if not isinstance(self.word_tracking, (bool, str)):
+            raise TypeError("word_tracking must be True, False or a regular expression")
         if self.window < 0 or any(k < 1 for k in self.affixes):
             raise ValueError("window must be at least 0 and affixes at least 1")
         if isinstance(self.word_tracking, str):
@@ -122,9 +131,13 @@ class FeatureConfig:
 
     @classmethod
     def from_dict(cls, d: Dict) -> "FeatureConfig":
-        """Create the object from ``to_dict``; missing keys take the defaults."""
-        d = dict(d)
-        d["affixes"] = tuple(d.get("affixes", (2, 3)))
+        """Create the object from ``to_dict``; missing keys take the defaults.
+
+        Unknown keys raise ``ValueError``.
+        """
+        unknown = set(d) - {f.name for f in fields(cls)}
+        if unknown:  # ignoring them would change the features of a saved model
+            raise ValueError(f"unknown feature options: {sorted(map(str, unknown))}")
         return cls(**d)
 
 

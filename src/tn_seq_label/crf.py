@@ -16,7 +16,7 @@ from .kernels import (
     resolve_backend,
     viterbi,
 )
-from .persistence import load_state, save_state, state_to_json
+from .persistence import open_state, save_state, state_to_json
 
 _FORMAT = "tn-seq-label-crf/1"
 
@@ -618,15 +618,16 @@ class LinearChainCRF:
         Raises
         ------
         ValueError
-            If the file does not hold a model of this class.
+            If the file does not hold a valid model of this class.
         """
-        d = load_state(path, _FORMAT)
-        m = cls(features=FeatureConfig.from_dict(d["features"]), backend=backend, **d["hyper"])
-        m.labels = list(d["labels"])
-        m.index.attr2id = {a: k for k, a in enumerate(d["attributes"])}
-        shapes = m._shapes(len(m.index), len(m.labels))
-        m.W, m.U, m.s, m.e = (
-            np.asarray(d[k], dtype=float).reshape(shape)
-            for k, shape in zip(("W", "U", "s", "e"), shapes)
-        )
+        backend = resolve_backend(backend)
+        with open_state(path, _FORMAT) as file:
+            options = {**file.options("hyper"), "features": file.options("features")}
+            m = cls(config=CRFConfig.from_dict(options), backend=backend)
+            m.labels = file.labels()
+            m.index.attr2id = {a: k for k, a in enumerate(file.names("attributes"))}
+            shapes = m._shapes(len(m.index), len(m.labels))
+            m.W, m.U, m.s, m.e = (
+                file.weights(key, shape) for key, shape in zip(("W", "U", "s", "e"), shapes)
+            )
         return m
