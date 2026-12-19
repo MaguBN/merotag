@@ -66,6 +66,22 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 markers = ["speed: compares running times, so it is not run on shared computers"]
 
+[tool.cibuildwheel]
+archs = ["auto64"]
+skip = [
+    "*-musllinux_*",  # scikit-learn has no wheels for it
+    "cp310-win_arm64",  # NumPy has no wheels for it
+]
+test-requires = ["pytest"]
+test-environment = { PIP_ONLY_BINARY = ":all:" }
+test-command = [
+    """python -c "from tn_seq_label import resolve_backend; resolve_backend('c')" """,
+    """python -m pytest -o pythonpath= -m "not speed" "{project}/tests" """,
+]
+
+[tool.cibuildwheel.macos]
+archs = ["x86_64", "arm64"]
+
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]
 

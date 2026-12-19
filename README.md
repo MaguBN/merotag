@@ -260,6 +260,10 @@ pytest -v
 
 GitHub Actions runs the tests on Linux, Windows, and macOS with Python 3.10 to 3.15 (`.github/workflows/ci.yml`). It also tests the minimum dependency versions, Python without the GIL, an installation without a C compiler, the source package, and the C code with memory checks, and runs `ruff check .` and `mypy`. Tests with the mark `speed` compare running times and are not run there.
 
+## Releases
+
+The version is in `pyproject.toml`. When a pull request that changes it is merged into `main`, GitHub Actions builds and tests the packages for Linux, Windows, and macOS and publishes them to TestPyPI (`.github/workflows/release.yml`). A version can be published only once.
+
 ## License
 
 Apache License 2.0. See [LICENSE](https://github.com/MaguBN/tn-seq-label/blob/main/LICENSE).
