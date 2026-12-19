@@ -41,7 +41,18 @@ def _regularisation(C: float) -> Dict[str, float]:
 
 @dataclass
 class MEMMConfig:
-    """Hyperparameters for supervised MEMM."""
+    """Hyperparameters of ``MEMM``, described there.
+
+    Attributes
+    ----------
+    C : float, default 1.0
+    max_iter : int, default 300
+    class_weight : {"balanced", None}, default "balanced"
+    solver : str, default "lbfgs"
+    prob_floor : float, default 1e-6
+    min_count : int, default 1
+    features : FeatureConfig
+    """
 
     C: float = 1.0
     max_iter: int = 300
@@ -52,6 +63,7 @@ class MEMMConfig:
     features: FeatureConfig = field(default_factory=FeatureConfig)
 
     def to_dict(self) -> Dict:
+        """Return the values as a JSON-safe dict."""
         return {
             "C": self.C,
             "max_iter": self.max_iter,
@@ -64,6 +76,7 @@ class MEMMConfig:
 
     @classmethod
     def from_dict(cls, d: Dict) -> "MEMMConfig":
+        """Create the object from ``to_dict``; missing keys take the defaults."""
         return cls(
             C=float(d.get("C", 1.0)),
             max_iter=int(d.get("max_iter", 300)),
@@ -78,8 +91,66 @@ class MEMMConfig:
 class MEMM:
     """Supervised 1st-order MEMM (token features + previous label, Viterbi decoding).
 
-    ``backend`` is ``"auto"`` (C if compiled), ``"c"`` or ``"python"``. The
-    attribute ``backend`` holds the one in use. It is not saved with the model.
+    Parameters
+    ----------
+    C : float, default 1.0
+        Inverse of the L2 penalty. Must be positive. Smaller values give smaller
+        weights, and keep ``update`` closer to the previous model.
+    max_iter : int, default 300
+        Maximum number of training iterations.
+    class_weight : {"balanced", None}, default "balanced"
+        ``"balanced"`` gives rare labels more weight, so that each label has the
+        same total weight. ``None`` gives every token the same weight.
+    solver : {"lbfgs", "newton-cg", "sag", "saga"}, default "lbfgs"
+        Solver of ``sklearn.linear_model.LogisticRegression`` used by ``fit``.
+    prob_floor : float, default 1e-6
+        Lowest probability of a label in prediction, from 0 to 1. It keeps one
+        unlikely step from ruling out a whole sequence.
+    min_count : int, default 1
+        Features that occur fewer times in the training data are ignored.
+    features : FeatureConfig, optional
+        Token features. Default ``FeatureConfig()``.
+    config : MEMMConfig, optional
+        Hyperparameters in one object. It replaces the arguments above.
+    backend : {"auto", "c", "python"}, default "auto"
+        Code for prediction. ``"auto"`` uses C if it is compiled.
+        It is not saved with the model.
+
+    Attributes
+    ----------
+    labels : list of str
+        Labels, in the order of the columns of ``W``, ``P``, and ``b``. ``fit``
+        sorts them and ``update`` adds new ones at the end.
+    index : FeatureIndex
+        Features, in the order of the rows of ``W``.
+    W : ndarray of shape (n_features, n_labels) or None
+        Weight of each token feature for each label.
+    P : ndarray of shape (n_labels + 1, n_labels) or None
+        Weight of each previous label (row) for each label (column). The last row
+        is the start of the sequence.
+    b : ndarray of shape (n_labels,) or None
+        Constant term of each label.
+    cfg : FeatureConfig
+        Token features in use.
+    C, max_iter, class_weight, solver, prob_floor, min_count
+        As given.
+    backend : str
+        Backend in use, ``"c"`` or ``"python"``.
+    config : MEMMConfig
+        Hyperparameters, without ``backend``. Read-only.
+
+    Arrays are ``None`` until the model is fitted.
+
+    Raises
+    ------
+    ValueError
+        If an option is not valid. ``C`` is checked in ``fit`` and ``update``.
+
+    Examples
+    --------
+    >>> model = MEMM().fit([[("the", "DET"), ("dog", "NOUN")]])
+    >>> model.predict_one(["the", "dog"])
+    ['DET', 'NOUN']
     """
 
     def __init__(
@@ -144,11 +215,26 @@ class MEMM:
         sep: str = DEFAULT_SEP,
         **load_options: Any,
     ) -> "MEMM":
-        """Train the local classifier on token features and the previous label.
+        """Train on labelled sequences. Replaces any previous training.
 
-        ``data``, ``y``, and ``load_options`` are passed to ``load_data``. Tokens
-        with an unknown label are skipped. A token that follows one is trained
-        without a previous label.
+        Tokens with an unknown label are skipped. A token that follows one is
+        trained without a previous label. If training fails, the model is
+        unchanged.
+
+        Parameters
+        ----------
+        data, y, sep, **load_options
+            Training data and how to read it, as in ``load_data``.
+
+        Returns
+        -------
+        MEMM
+            The same object.
+
+        Raises
+        ------
+        ValueError
+            If no token has a label, or ``C`` is not positive.
         """
         seqs = self._labelled(load_data(data, y, sep=sep, **load_options))
         labels = sorted({lab for s in seqs for lab in s.y if lab is not None})
@@ -189,8 +275,11 @@ class MEMM:
 
         The L2 penalty applies to the change from the current parameters, so a
         smaller ``C`` keeps the model closer to them. New labels and attributes
-        are added. Parameters are the same as for ``fit``. If training fails, the
-        model is unchanged.
+        are added. If training fails, the model is unchanged.
+
+        ``min_count`` applies to the new data only, and ``solver`` is not used.
+        Takes the same parameters as ``fit``. Raises ``RuntimeError`` if the model
+        is not fitted.
         """
         if self.W is None or self.P is None or self.b is None:
             raise RuntimeError("model must be fitted before it is updated")
@@ -280,7 +369,23 @@ class MEMM:
         return value, grad + shift / self.C
 
     def predict_one(self, seq: Union[Sequence, List[Any]]) -> List[str]:
-        """Decode the best labels for a ``Sequence`` or list of tokens (Viterbi)."""
+        """Return the best labels of one sequence (Viterbi).
+
+        Parameters
+        ----------
+        seq : Sequence or list
+            A ``Sequence``, a list of tokens, or a list of ``(token, label)`` pairs.
+
+        Returns
+        -------
+        list of str
+            One label per token, or an empty list for an empty sequence.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted.
+        """
         seq = as_sequence(seq)
         if len(seq) == 0:
             return []
@@ -303,7 +408,24 @@ class MEMM:
     def predict(
         self, data: Any, *, sep: str = DEFAULT_SEP, **load_options: Any
     ) -> List[List[str]]:
-        """Decode label sequences for any input accepted by ``load_data``."""
+        """Return the best labels of every sequence.
+
+        Parameters
+        ----------
+        data, sep, **load_options
+            Any input accepted by ``load_data``. Labels in ``data`` are ignored.
+
+        Returns
+        -------
+        list of list of str
+            One list per sequence, in traversal order (``Sequence.order``). Use
+            ``natural_predictions`` if the data was loaded with ``reverse_lines``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted.
+        """
         seqs = load_data(data, sep=sep, **load_options)
         return [self.predict_one(s) for s in seqs]
 
@@ -322,16 +444,43 @@ class MEMM:
         }
 
     def to_dict(self) -> Dict:
-        """Serialise model parameters and hyperparameters to a JSON-safe dict."""
+        """Return the content of the ``.json`` model file as a dict."""
         return state_to_json(self._state())
 
     def save(self, path: Union[str, Path]) -> None:
-        """Save to ``.json``, ``.npz``, or ``.safetensors``, chosen by extension."""
+        """Save the model.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            Output file. The extension sets the format: ``.json``, ``.npz``, or
+            ``.safetensors``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted.
+        ValueError
+            If the extension is not supported.
+        """
         save_state(path, self._state())
 
     @classmethod
     def load(cls, path: Union[str, Path], *, backend: str = "auto") -> "MEMM":
-        """Load a model written by ``save``."""
+        """Load a model written by ``save``.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            File written by ``save``. Its extension sets the format.
+        backend : {"auto", "c", "python"}, default "auto"
+            As in the constructor.
+
+        Raises
+        ------
+        ValueError
+            If the file does not hold a model of this class.
+        """
         d = load_state(path, _FORMAT)
         model = cls(config=MEMMConfig.from_dict(d["config"]), backend=backend)
         model.labels = list(d["labels"])

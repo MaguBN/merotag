@@ -23,7 +23,16 @@ _FORMAT = "tn-seq-label-crf/1"
 
 @dataclass
 class CRFConfig:
-    """Hyperparameters for ``LinearChainCRF``."""
+    """Hyperparameters of ``LinearChainCRF``, described there.
+
+    Attributes
+    ----------
+    c2 : float, default 1.0
+    max_iter : int, default 300
+    tol : float, default 1e-6
+    min_count : int, default 1
+    features : FeatureConfig
+    """
 
     c2: float = 1.0
     max_iter: int = 300
@@ -32,6 +41,7 @@ class CRFConfig:
     features: FeatureConfig = field(default_factory=FeatureConfig)
 
     def to_dict(self) -> Dict:
+        """Return the values as a JSON-safe dict."""
         return {
             "c2": self.c2,
             "max_iter": self.max_iter,
@@ -42,6 +52,7 @@ class CRFConfig:
 
     @classmethod
     def from_dict(cls, d: Dict) -> "CRFConfig":
+        """Create the object from ``to_dict``; missing keys take the defaults."""
         return cls(
             c2=float(d.get("c2", 1.0)),
             max_iter=int(d.get("max_iter", 300)),
@@ -58,7 +69,21 @@ def sequence_score(
     end: np.ndarray,
     y: PySequence[int],
 ) -> float:
-    """Compute unnormalised score of label index sequence ``y``."""
+    """Return the score of one label sequence, before normalisation.
+
+    Parameters
+    ----------
+    emis, trans, start, end
+        Scores, as in ``viterbi``.
+    y : sequence of int
+        One label index per step. It must not be empty.
+
+    Returns
+    -------
+    float
+        Its probability is ``exp(score - log_z)``, with ``log_z`` from
+        ``forward_backward``.
+    """
     s = start[y[0]] + end[y[-1]] + sum(emis[t, y[t]] for t in range(len(y)))
     return float(s + sum(trans[y[t - 1], y[t]] for t in range(1, len(y))))
 
@@ -66,8 +91,60 @@ def sequence_score(
 class LinearChainCRF:
     """First-order linear-chain CRF trained by L-BFGS-B with L2 regularisation.
 
-    ``backend`` is ``"auto"`` (C if compiled), ``"c"`` or ``"python"``. The
-    attribute ``backend`` holds the one in use. It is not saved with the model.
+    Parameters
+    ----------
+    c2 : float, default 1.0
+        L2 penalty. Must not be negative. Larger values give smaller weights, and
+        keep ``update`` closer to the previous model.
+    max_iter : int, default 300
+        Maximum number of training iterations.
+    tol : float, default 1e-6
+        Training stops when the largest gradient component is below this value.
+        It also stops when the objective almost stops changing.
+    min_count : int, default 1
+        Features that occur fewer times in the training data are ignored.
+    features : FeatureConfig, optional
+        Token features. Default ``FeatureConfig()``.
+    verbose : bool, default False
+        Print a summary after training.
+    config : CRFConfig, optional
+        Hyperparameters in one object. It replaces the arguments above.
+    backend : {"auto", "c", "python"}, default "auto"
+        Code for training and prediction. ``"auto"`` uses C if it is compiled.
+        It is not saved with the model.
+
+    Attributes
+    ----------
+    labels : list of str
+        Labels, in the order of the columns of ``W``. ``fit`` sorts them and
+        ``update`` adds new ones at the end.
+    index : FeatureIndex
+        Features, in the order of the rows of ``W``.
+    W : ndarray of shape (n_features, n_labels) or None
+        Weight of each token feature for each label.
+    U : ndarray of shape (n_labels, n_labels) or None
+        Score of each label (column) after another (row).
+    s, e : ndarray of shape (n_labels,) or None
+        Scores of the first and the last label.
+    opt_result : scipy.optimize.OptimizeResult or None
+        Result of the last training: ``success``, ``message``, ``nit``
+        (iterations), and ``fun`` (final value). ``None`` for a loaded model.
+    cfg : FeatureConfig
+        Token features in use.
+    c2, max_iter, tol, min_count, verbose
+        As given.
+    backend : str
+        Backend in use, ``"c"`` or ``"python"``.
+    config : CRFConfig
+        Hyperparameters, without ``backend`` and ``verbose``. Read-only.
+
+    Arrays are ``None`` until the model is fitted.
+
+    Examples
+    --------
+    >>> model = LinearChainCRF().fit([[("the", "DET"), ("dog", "NOUN")]])
+    >>> model.predict_one(["the", "dog"])
+    ['DET', 'NOUN']
     """
 
     def __init__(
@@ -212,11 +289,29 @@ class LinearChainCRF:
         sep: str = DEFAULT_SEP,
         **load_options: Any,
     ) -> "LinearChainCRF":
-        """Train with L-BFGS-B (merges identical sequences into weighted entries).
+        """Train on labelled sequences. Replaces any previous training.
 
-        ``data``, ``y``, and ``load_options`` are passed to ``load_data``.
-        ``weights`` has one value per loaded sequence. If training fails, the
-        model is unchanged.
+        Training sums over all labels for tokens with an unknown label. Identical
+        sequences are computed only once. If training fails, the model is
+        unchanged.
+
+        Parameters
+        ----------
+        data, y, sep, **load_options
+            Training data and how to read it, as in ``load_data``.
+        weights : sequence of float, optional
+            Weight of each loaded sequence, not negative. A weight of 2 is the same
+            as giving the sequence twice. Default 1.
+
+        Returns
+        -------
+        LinearChainCRF
+            The same object.
+
+        Raises
+        ------
+        ValueError
+            If no token has a label, or ``weights`` or ``c2`` is not valid.
         """
         seqs = load_data(data, y, sep=sep, **load_options)
         return self._train(seqs, weights, update=False)
@@ -234,8 +329,10 @@ class LinearChainCRF:
 
         The L2 penalty applies to the change from the current parameters, so a
         larger ``c2`` keeps the model closer to them. New labels and attributes
-        are added. Parameters are the same as for ``fit``. If training fails, the
-        model is unchanged.
+        are added. If training fails, the model is unchanged.
+
+        ``min_count`` applies to the new data only. Takes the same parameters as
+        ``fit``. Raises ``RuntimeError`` if the model is not fitted.
         """
         if self.W is None:
             raise RuntimeError("model must be fitted before it is updated")
@@ -319,7 +416,23 @@ class LinearChainCRF:
         )
 
     def predict_one(self, seq: Union[Sequence, List[Any]]) -> List[str]:
-        """Decode the best labels for a ``Sequence`` or list of tokens (Viterbi)."""
+        """Return the best labels of one sequence (Viterbi).
+
+        Parameters
+        ----------
+        seq : Sequence or list
+            A ``Sequence``, a list of tokens, or a list of ``(token, label)`` pairs.
+
+        Returns
+        -------
+        list of str
+            One label per token, or an empty list for an empty sequence.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted.
+        """
         seq = as_sequence(seq)
         if len(seq) == 0:
             return []
@@ -333,12 +446,47 @@ class LinearChainCRF:
     def predict(
         self, data: Any, *, sep: str = DEFAULT_SEP, **load_options: Any
     ) -> List[List[str]]:
-        """Decode label sequences for any input accepted by ``load_data``."""
+        """Return the best labels of every sequence.
+
+        Parameters
+        ----------
+        data, sep, **load_options
+            Any input accepted by ``load_data``. Labels in ``data`` are ignored.
+
+        Returns
+        -------
+        list of list of str
+            One list per sequence, in traversal order (``Sequence.order``). Use
+            ``natural_predictions`` if the data was loaded with ``reverse_lines``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted.
+        """
         seqs = load_data(data, sep=sep, **load_options)
         return [self.predict_one(s) for s in seqs]
 
     def marginals(self, seq: Union[Sequence, List[Any]]) -> List[Dict[str, float]]:
-        """Return per-position marginal label probabilities from forward-backward."""
+        """Return the probability of each label at each position.
+
+        Parameters
+        ----------
+        seq : Sequence or list
+            As in ``predict_one``. Labels are ignored.
+
+        Returns
+        -------
+        list of dict of str to float
+            One dict per token, with probabilities that sum to 1. The most likely
+            label of each token may differ from ``predict_one``, which returns the
+            most likely sequence.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted.
+        """
         seq = as_sequence(seq)
         if len(seq) == 0:
             return []
@@ -350,7 +498,24 @@ class LinearChainCRF:
         return [dict(zip(self.labels, row.tolist())) for row in node]
 
     def log_likelihood(self, seq: Union[Sequence, List[Any]]) -> float:
-        """Compute conditional log-likelihood of ``seq`` under the fitted model."""
+        """Return the log-probability of the labels of ``seq`` given its tokens.
+
+        Parameters
+        ----------
+        seq : Sequence or list of (token, label) pairs
+            Tokens with an unknown label accept any label.
+
+        Returns
+        -------
+        float
+            At most 0. It is 0 for an empty or unlabelled sequence, and ``-inf``
+            if a label is not in ``labels``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted.
+        """
         seq = as_sequence(seq)
         if self.U is None or self.s is None or self.e is None:
             raise RuntimeError("model must be fitted before scoring")
@@ -394,18 +559,45 @@ class LinearChainCRF:
         }
 
     def to_dict(self) -> Dict:
-        """Serialise model parameters and hyperparameters to a JSON-safe dict."""
+        """Return the content of the ``.json`` model file as a dict."""
         return state_to_json(self._state())
 
     def save(self, path: Union[str, Path]) -> None:
-        """Save to ``.json``, ``.npz``, or ``.safetensors``, chosen by extension."""
+        """Save the model.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            Output file. The extension sets the format: ``.json``, ``.npz``, or
+            ``.safetensors``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted.
+        ValueError
+            If the extension is not supported.
+        """
         save_state(path, self._state())
 
     @classmethod
     def load(
         cls, path: Union[str, Path], *, backend: str = "auto"
     ) -> "LinearChainCRF":
-        """Load a model written by ``save``."""
+        """Load a model written by ``save``.
+
+        Parameters
+        ----------
+        path : str or os.PathLike
+            File written by ``save``. Its extension sets the format.
+        backend : {"auto", "c", "python"}, default "auto"
+            As in the constructor.
+
+        Raises
+        ------
+        ValueError
+            If the file does not hold a model of this class.
+        """
         d = load_state(path, _FORMAT)
         m = cls(features=FeatureConfig.from_dict(d["features"]), backend=backend, **d["hyper"])
         m.labels = list(d["labels"])

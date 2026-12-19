@@ -10,6 +10,16 @@ Traditional NLP models for sequence labelling (**HMM**, **MEMM**, and **Linear-C
 | Maximum Entropy Markov Model | `MEMM` | Token features and previous label with `LogisticRegression` (`scikit-learn`); Viterbi over log-probabilities | Attribute weights `W`, previous-label weights `P`, intercept `b` |
 | Conditional Random Field | `LinearChainCRF` | 1st-order linear-chain CRF; Forward-Backward, L-BFGS-B with L2, Viterbi, marginals | Attribute weights `W`, transitions `U`, start `s`, end `e` |
 
+## Documentation
+
+The [documentation](https://github.com/MaguBN/tn-seq-label/blob/main/docs/README.md) describes every class, function, parameter, and attribute:
+
+- [Models](https://github.com/MaguBN/tn-seq-label/blob/main/docs/models.md)
+- [Data](https://github.com/MaguBN/tn-seq-label/blob/main/docs/data.md)
+- [Features](https://github.com/MaguBN/tn-seq-label/blob/main/docs/features.md)
+- [Model files](https://github.com/MaguBN/tn-seq-label/blob/main/docs/model-files.md)
+- [Kernels](https://github.com/MaguBN/tn-seq-label/blob/main/docs/kernels.md)
+
 ## Structure
 
 ```text
@@ -29,9 +39,12 @@ tests/
 ├── test_tables.py # DataFrame, array, separate label, and one-token-per-row tests
 ├── test_persistence.py # Model file and continued training tests
 ├── test_kernels.py # C and Python comparison and C speed tests
+├── test_validation.py # Invalid input tests
+├── test_docs.py  # Documentation completeness and example tests
 ├── test_hmm.py   # HMM training, OOV smoothing, and round-trip tests
 ├── test_memm.py  # MEMM training, features, brute-force Viterbi, and round-trip tests
 └── test_crf.py   # Brute-force FB/Viterbi checks, finite-difference gradients, and round-trip tests
+docs/             # Documentation of every class and function
 benchmarks/
 └── backends.py   # C and Python timings
 setup.py          # Compiles the C code
@@ -169,7 +182,7 @@ preds = model.predict(X)
 | `.conll` | One token per line (first column token, last column label); blank line between sequences |
 | `.conllu` | CoNLL-U; `FORM` as token and `UPOS` as label |
 
-Strings are read as paths. Use `parse_ann_text` for text. Directories are read without subdirectories.
+Files must be UTF-8. Strings are read as paths. Use `parse_ann_text` for text. Directories are read without subdirectories.
 
 ### Tables and arrays
 

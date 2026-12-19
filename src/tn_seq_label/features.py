@@ -20,8 +20,17 @@ _RE_NUM = re.compile(r"[-+]?\d+([.,]\d+)*")
 def token_class(tok: str) -> str:
     """Return the general shape of a token.
 
-    ``NUM`` (``42``, ``1,000.5``), ``PUNCT`` (no letters or digits), ``UPPER``
-    (``NATO``), ``TITLE`` (``Lisbon``, ``I``), ``MIXED`` (``iPhone``), or ``WORD``.
+    Parameters
+    ----------
+    tok : str
+        Token.
+
+    Returns
+    -------
+    str
+        ``"NUM"`` (``42``, ``1,000.5``), ``"PUNCT"`` (no letters or digits),
+        ``"UPPER"`` (``NATO``), ``"TITLE"`` (``Lisbon``, ``I``), ``"MIXED"``
+        (``iPhone``), or ``"WORD"`` (all others). The first that applies is used.
     """
     if _RE_NUM.fullmatch(tok):
         return "NUM"
@@ -47,16 +56,42 @@ def _tracked_id(tok: str, pattern: Optional[str]) -> Optional[str]:
 
 @dataclass
 class FeatureConfig:
-    """Configurable feature groups for ``sequence_features``.
+    """Token features of ``MEMM`` and ``LinearChainCRF``.
 
-    ``word_tracking`` marks words that occur earlier in the sequence, and
-    ``line_flow`` adds the words of earlier lines. Both are off by default.
+    Parameters
+    ----------
+    window : int, default 2
+        Number of tokens before and after that are used, in the same line.
+    affixes : tuple of int, default (2, 3)
+        Lengths of the prefixes and suffixes. Tokens that are not longer than a
+        length do not get that prefix and suffix.
+    line_bag : bool, default True
+        Use the first token and all the tokens of the line.
+    cross_line : bool, default True
+        Use the position of the line and the first token of the lines next to it.
+        Has no effect on sequences with one line.
+    word_tracking : bool or str, default False
+        ``True`` marks words that occur earlier in the sequence. A regular
+        expression, matched at the start of each token, tracks only those words,
+        with the words that they were defined from. Use it for words that name
+        something defined in the sequence, such as variables in source code
+        (``var\\d+``).
+    line_flow : bool, default False
+        Use the words of earlier lines. If ``word_tracking`` is an expression, also
+        use the role of each token in lines that start with a tracked word.
+    identity_only : bool, default False
+        Use only the token itself and ignore all the options above.
 
-    ``word_tracking`` is ``True`` for all words, or a regular expression matched
-    at the start of each token. Use an expression for words that name something
-    defined in the sequence, such as variables in source code (``var\\d+``). Only
-    these words are then tracked, with the words they were defined from, and
-    ``line_flow`` adds the role of each token in lines that start with one.
+    Attributes
+    ----------
+    window, affixes, line_bag, cross_line, word_tracking, line_flow, identity_only
+        As given, with ``affixes`` as a tuple.
+
+    Raises
+    ------
+    ValueError
+        If ``window`` is negative, a length in ``affixes`` is below 1, or
+        ``word_tracking`` is not a valid expression.
     """
 
     window: int = 2
@@ -80,12 +115,14 @@ class FeatureConfig:
                 ) from exc
 
     def to_dict(self) -> Dict:
+        """Return the values as a JSON-safe dict."""
         d = dict(self.__dict__)
         d["affixes"] = list(self.affixes)
         return d
 
     @classmethod
     def from_dict(cls, d: Dict) -> "FeatureConfig":
+        """Create the object from ``to_dict``; missing keys take the defaults."""
         d = dict(d)
         d["affixes"] = tuple(d.get("affixes", (2, 3)))
         return cls(**d)
@@ -189,7 +226,21 @@ def sequence_features(
     seq: Sequence,
     cfg: FeatureConfig = FeatureConfig(),
 ) -> List[List[str]]:
-    """Return binary attribute names for every position of ``seq``."""
+    """Return the features of every token.
+
+    Parameters
+    ----------
+    seq : Sequence
+        Tokens. Labels are not used.
+    cfg : FeatureConfig, optional
+        Feature groups to use.
+
+    Returns
+    -------
+    list of list of str
+        Names of the features of each token, in traversal order. A name such as
+        ``"suf2=og"`` is a feature that is present; there are no other values.
+    """
     lines = seq.lines
     pattern = (cfg.word_tracking or None) if isinstance(cfg.word_tracking, str) else None
     if cfg.identity_only:
@@ -282,7 +333,20 @@ def resize(array: np.ndarray, shape: Tuple[int, ...]) -> np.ndarray:
 
 
 class FeatureIndex:
-    """Maps attribute strings to sparse matrix column indices (frozen for prediction)."""
+    """Numbers the features, so that sequences can be turned into matrices.
+
+    Parameters
+    ----------
+    min_count : int, default 1
+        Features that occur fewer times are left out.
+
+    Attributes
+    ----------
+    min_count : int
+        As given.
+    attr2id : dict of str to int
+        Column of each feature. ``len(index)`` is the number of columns.
+    """
 
     def __init__(self, min_count: int = 1):
         self.min_count = min_count
@@ -293,7 +357,20 @@ class FeatureIndex:
         feat_lists: Iterable[List[List[str]]],
         repeats: Optional[Iterable[int]] = None,
     ) -> "FeatureIndex":
-        """Replace the index with the attributes of ``feat_lists``."""
+        """Replace the index with the features of ``feat_lists``.
+
+        Parameters
+        ----------
+        feat_lists : iterable of list of list of str
+            Results of ``sequence_features``, one per sequence.
+        repeats : iterable of int, optional
+            Number of times that each sequence occurs, for ``min_count``.
+
+        Returns
+        -------
+        FeatureIndex
+            The same object.
+        """
         self.attr2id = {}
         return self.extend(feat_lists, repeats)
 
@@ -302,10 +379,10 @@ class FeatureIndex:
         feat_lists: Iterable[List[List[str]]],
         repeats: Optional[Iterable[int]] = None,
     ) -> "FeatureIndex":
-        """Add new attributes after the existing ones, which keep their indices.
+        """Add new features after the existing ones, which keep their columns.
 
-        ``min_count`` applies to the counts in ``feat_lists`` only. ``repeats``
-        gives the number of times that each item of ``feat_lists`` occurs.
+        ``min_count`` applies to the counts in ``feat_lists`` only. Takes the same
+        parameters as ``fit``.
         """
         counts: Counter = Counter()
         for fl, n in zip(feat_lists, repeat(1) if repeats is None else repeats):
@@ -331,7 +408,19 @@ class FeatureIndex:
         return len(self.attr2id)
 
     def transform(self, feats: List[List[str]]) -> sparse.csr_matrix:
-        """Return a binary matrix with one row per position; new attributes are ignored."""
+        """Return the features as a matrix.
+
+        Parameters
+        ----------
+        feats : list of list of str
+            Result of ``sequence_features``.
+
+        Returns
+        -------
+        scipy.sparse.csr_matrix of shape (n_tokens, len(self))
+            1 where the token has the feature. Features that are not in the index
+            are ignored.
+        """
         get = self.attr2id.get
         columns: List[int] = []
         ends = [0]
