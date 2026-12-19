@@ -269,3 +269,45 @@ def test_error_messages_name_the_item(tmp_path):
     path = _write(tmp_path / "a.csv", "text,labels\na,X\nb,X Y\n")
     with pytest.raises(ValueError, match=r"a\.csv: row 1: 2 labels for 1 tokens"):
         load_data(path)
+
+
+@pytest.mark.parametrize("model_cls", [HMM, MEMM, LinearChainCRF])
+def test_a_model_must_be_fitted_also_for_empty_data(model_cls):
+    model = model_cls()
+    methods = ["predict", "predict_one"] + ["marginals"] * hasattr(model, "marginals")
+    for method in methods:
+        with pytest.raises(RuntimeError, match="must be fitted before prediction"):
+            getattr(model, method)([])
+        assert getattr(model_cls().fit(X, Y), method)([]) == []
+    with pytest.raises(RuntimeError, match="must be fitted before prediction"):
+        model.predict("missing.csv")  # before the data is read
+
+
+def test_directories_with_the_name_of_a_file_are_ignored(tmp_path):
+    for name in ("old.ann", "backup.csv"):
+        (tmp_path / name).mkdir()
+    with pytest.raises(ValueError, match="no supported data files"):
+        load_data(tmp_path)
+    _write(tmp_path / "a.ann", "the::DET")
+    _write(tmp_path / "B.ANN", "dog::NOUN")
+    for seqs in (load_data(tmp_path), load_ann_dir(tmp_path)):
+        assert [s.tokens for s in seqs] == [["dog"], ["the"]]
+
+
+def test_crf_ignores_sequences_with_a_weight_of_zero():
+    noise = [["the", "dog"], ["new", "word"]], [["DET", "OTHER"], ["OTHER", "OTHER"]]
+    weights = [1.0, 1.0, 0.0, 0.0]
+    for min_count in (1, 2):
+        model, alone = LinearChainCRF(min_count=min_count), LinearChainCRF(min_count=min_count)
+        model.fit(X + noise[0], Y + noise[1], weights=weights)
+        assert model.to_dict() == alone.fit(X, Y).to_dict()
+    model.update(X + noise[0], Y + noise[1], weights=weights)
+    assert model.labels == ["DET", "NOUN"]
+    with pytest.raises(ValueError, match="no labelled tokens"):
+        LinearChainCRF().fit(X, Y, weights=[0, 0])
+
+
+def test_crf_min_count_counts_a_weighted_sequence_once():
+    assert len(LinearChainCRF(min_count=2).fit(X[:1], Y[:1], weights=[2]).index) < len(
+        LinearChainCRF(min_count=2).fit(X[:1] * 2, Y[:1] * 2).index
+    )

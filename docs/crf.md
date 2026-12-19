@@ -122,7 +122,7 @@ A larger value gives a smaller model that trains and loads faster, but knows few
 | `3` | 85.3% | 15,620 | 28 s |
 | `5` | 85.0% | 10,587 | 25 s |
 
-Repeated sequences are counted every time, and `weights` does not change the counts. In `update`, only the occurrences in the new data are counted, so with a value above 1 a small update can leave out new words.
+Repeated sequences are counted every time. `weights` does not change the counts, apart from sequences with a weight of `0`, which are ignored. In `update`, only the occurrences in the new data are counted, so with a value above 1 a small update can leave out new words.
 
 ### `features`
 
@@ -176,7 +176,7 @@ Trains on labelled sequences and replaces any previous training. Returns the mod
 
 - Tokens with an unknown label are used: training sums over all the labels that they could have.
 - Identical sequences are computed only once.
-- Raises `ValueError` if no token has a label or `weights` is not valid.
+- Raises `ValueError` if no token has a label, if all the labelled sequences have a weight of `0`, or if `weights` is not valid.
 - If it fails or is interrupted, the model stays as it was.
 
 ```python
@@ -188,7 +188,7 @@ model = LinearChainCRF().fit([[("the", "DET"), ("dog", "NOUN")], [("it", "PRON")
 
 One number for each loaded sequence, in the same order. They must be finite and not negative.
 
-A weight of `2` is the same as giving the sequence twice, and `0` gives it no influence on the parameters. Use them to trust some data less, such as labels made by a program. By default, every weight is `1`.
+A weight of `2` is the same as giving the sequence twice, except that [`min_count`](#min_count) counts it once. Sequences with a weight of `0` are ignored, with their labels and features. Use them to trust some data less, such as labels made by a program. By default, every weight is `1`.
 
 ```python
 model = LinearChainCRF().fit(X, y, weights=[2.0, 1.0, 0.5])

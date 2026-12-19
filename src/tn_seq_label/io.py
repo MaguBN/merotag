@@ -595,10 +595,9 @@ def load_ann_dir(
     out: List[Sequence] = []
     label_set = _label_tuple(label_set)
     for fn in sorted(os.listdir(folder)):
-        if fn.endswith(".ann"):
-            for seq in load_ann_file(
-                os.path.join(folder, fn), reverse_lines, per_line, label_set, sep
-            ):
+        path = os.path.join(folder, fn)
+        if fn.lower().endswith(".ann") and not os.path.isdir(path):
+            for seq in load_ann_file(path, reverse_lines, per_line, label_set, sep):
                 seq.meta.update(meta or {})
                 out.append(seq)
     return out
@@ -1123,9 +1122,9 @@ def load_data(
         files = [path]
         if os.path.isdir(path):
             files = [
-                os.path.join(path, fn)
-                for fn in sorted(os.listdir(path))
-                if fn.lower().endswith(SUPPORTED_EXTENSIONS)
+                file
+                for file in (os.path.join(path, fn) for fn in sorted(os.listdir(path)))
+                if file.lower().endswith(SUPPORTED_EXTENSIONS) and not os.path.isdir(file)
             ]
             if not files:
                 raise ValueError(f"{path}: no supported data files found")

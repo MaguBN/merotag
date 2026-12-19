@@ -276,10 +276,10 @@ class HMM:
             If the model is not fitted.
         """
         seq = as_sequence(seq)
-        if len(seq) == 0:
-            return []
         if self.start is None or self.trans is None or self.emit is None or self.den is None:
             raise RuntimeError("model must be fitted before prediction")
+        if len(seq) == 0:
+            return []
 
         labels = self.labels
         em = np.array([self._emission(obs) for obs in seq.tokens])
@@ -308,6 +308,8 @@ class HMM:
         RuntimeError
             If the model is not fitted.
         """
+        if self.start is None:
+            raise RuntimeError("model must be fitted before prediction")
         seqs = load_data(data, sep=sep, **load_options)
         return [self.predict_one(s) for s in seqs]
 

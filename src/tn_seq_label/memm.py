@@ -397,10 +397,10 @@ class MEMM:
             If the model is not fitted.
         """
         seq = as_sequence(seq)
-        if len(seq) == 0:
-            return []
         if self.W is None or self.P is None or self.b is None:
             raise RuntimeError("model must be fitted before prediction")
+        if len(seq) == 0:
+            return []
 
         n_labels = len(self.labels)
         X = self.index.transform(sequence_features(seq, self.cfg))
@@ -436,6 +436,8 @@ class MEMM:
         RuntimeError
             If the model is not fitted.
         """
+        if self.W is None:
+            raise RuntimeError("model must be fitted before prediction")
         seqs = load_data(data, sep=sep, **load_options)
         return [self.predict_one(s) for s in seqs]
 

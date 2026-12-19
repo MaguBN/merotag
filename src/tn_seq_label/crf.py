@@ -319,8 +319,9 @@ class LinearChainCRF:
         data, y, sep, **load_options
             Training data and how to read it, as in ``load_data``.
         weights : sequence of float, optional
-            Weight of each loaded sequence, not negative. A weight of 2 is the same
-            as giving the sequence twice. Default 1.
+            Weight of each loaded sequence, not negative. Default 1. A weight of 2
+            is the same as giving the sequence twice, except that ``min_count``
+            counts it once. Sequences with a weight of 0 are ignored.
 
         Returns
         -------
@@ -330,7 +331,8 @@ class LinearChainCRF:
         Raises
         ------
         ValueError
-            If no token has a label, or ``weights`` is not valid.
+            If no token has a label in the sequences with a weight above 0, or
+            ``weights`` is not valid.
         """
         seqs = load_data(data, y, sep=sep, **load_options)
         return self._train(seqs, weights, update=False)
@@ -376,7 +378,7 @@ class LinearChainCRF:
         wts: List[float] = []
         repeats: List[int] = []  # min_count counts every occurrence
         for s, w in zip(seq_list, weights):
-            if len(s) == 0:
+            if len(s) == 0 or w == 0:
                 continue
             key = (tuple(map(tuple, s.lines)), tuple(s.y or ()), tuple(s.order))
             if key in merged:
@@ -452,10 +454,10 @@ class LinearChainCRF:
             If the model is not fitted.
         """
         seq = as_sequence(seq)
-        if len(seq) == 0:
-            return []
         if self.U is None or self.s is None or self.e is None:
             raise RuntimeError("model must be fitted before prediction")
+        if len(seq) == 0:
+            return []
         path, _ = viterbi(
             self._emissions(seq), self.U, self.s, self.e, backend=self.backend
         )
@@ -482,6 +484,8 @@ class LinearChainCRF:
         RuntimeError
             If the model is not fitted.
         """
+        if self.W is None:
+            raise RuntimeError("model must be fitted before prediction")
         seqs = load_data(data, sep=sep, **load_options)
         return [self.predict_one(s) for s in seqs]
 
@@ -506,10 +510,10 @@ class LinearChainCRF:
             If the model is not fitted.
         """
         seq = as_sequence(seq)
-        if len(seq) == 0:
-            return []
         if self.U is None or self.s is None or self.e is None:
             raise RuntimeError("model must be fitted before prediction")
+        if len(seq) == 0:
+            return []
         _, node, _ = forward_backward(
             self._emissions(seq), self.U, self.s, self.e, backend=self.backend
         )

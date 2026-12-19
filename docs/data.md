@@ -87,7 +87,7 @@ Files must be UTF-8. A byte order mark is accepted. The extension sets the forma
 | `.jsonl` | One line with a record | [`load_json`](#load_json) |
 | `.conll`, `.conllu` | The lines up to a blank line | [`load_conll`](#load_conll) |
 
-Directories are read in name order, without subdirectories. Files with other extensions are ignored.
+Directories are read in name order, without subdirectories. Files with other extensions are ignored. Extensions can be in upper or lower case.
 
 **Text** (`.ann`, `.txt`): tokens separated by spaces, each with its label, or without labels.
 
@@ -245,7 +245,7 @@ load_ann_dir(folder, reverse_lines=False, per_line=False, label_set=None,
              meta=None, sep="::")
 ```
 
-Loads the labelled `.ann` files of `folder`. The values of the dict `meta` are added to `meta` of every sequence.
+Loads the labelled `.ann` files of `folder`, in name order and without subdirectories. The values of the dict `meta` are added to `meta` of every sequence.
 
 ### `load_csv`
 
