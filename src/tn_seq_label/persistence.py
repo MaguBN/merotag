@@ -1,6 +1,7 @@
 """Saving and loading of model parameters in JSON, NumPy, and safetensors files."""
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
@@ -173,21 +174,31 @@ def _open_content(path: PathLike, ext: str) -> Iterator[Tuple[Any, _ReadArray]]:
         yield meta, reader(meta)
         return
     if ext == ".safetensors":
-        arrays = _safetensors().load_file(os.fspath(path))
+        load_file = _safetensors().load_file
+        if os.path.getsize(path) == 0:  # some systems cannot map an empty file
+            raise ValueError("the file is empty")
+        arrays = load_file(os.fspath(path))
         if _META not in arrays:
             raise ValueError("not a tn-seq-label model file")
         read = reader(arrays)
         yield json.loads(read(_META, _check_meta).tobytes()), read
         return
-    with zipfile.ZipFile(path) as archive:
-        if f"{_META}.npy" not in archive.namelist():
-            raise ValueError("not a tn-seq-label model file")
-        info = archive.getinfo(f"{_META}.npy")
-        # Different names cannot be compressed this much
-        if info.file_size > max(_MAX_SMALL_META, 100 * info.compress_size):
-            raise ValueError(f"{_META} is too large for the size of the file")
-        meta = json.loads(_read_npz_array(archive, _META, _check_meta).tobytes())
-        yield meta, partial(_read_npz_array, archive)
+    with open(path, "rb") as file:
+        try:
+            with zipfile.ZipFile(file) as archive:
+                if f"{_META}.npy" not in archive.namelist():
+                    raise ValueError("not a tn-seq-label model file")
+                info = archive.getinfo(f"{_META}.npy")
+                # Different names cannot be compressed this much
+                if info.file_size > max(_MAX_SMALL_META, 100 * info.compress_size):
+                    raise ValueError(f"{_META} is too large for the size of the file")
+                meta = json.loads(_read_npz_array(archive, _META, _check_meta).tobytes())
+                yield meta, partial(_read_npz_array, archive)
+        except OSError as exc:
+            if exc.errno != errno.EINVAL:
+                raise
+            # A damaged file can give a position before the start of the file
+            raise ValueError("wrong position of an array") from exc
 
 
 @contextmanager

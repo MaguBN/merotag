@@ -227,6 +227,32 @@ def test_damaged_files_raise_only_value_error(tmp_path, model_cls, ext):
     assert errors > 50
 
 
+def test_damaged_positions_in_npz_files(tmp_path):
+    """Each byte of the zip directory, which has the position of every array."""
+    path = tmp_path / "model.npz"
+    FITTED[HMM].save(path)
+    content = path.read_bytes()
+    for k in range(content.index(b"PK\x01\x02"), len(content)):
+        for value in (0, 255):
+            path.write_bytes(content[:k] + bytes([value]) + content[k + 1 :])
+            try:
+                HMM.load(path)
+            except ValueError:
+                pass
+
+
+@pytest.mark.parametrize("ext", ["json", "npz", "safetensors"])
+def test_empty_and_missing_files(tmp_path, ext):
+    if ext == "safetensors":
+        pytest.importorskip("safetensors")
+    path = tmp_path / f"model.{ext}"
+    with pytest.raises(FileNotFoundError):
+        HMM.load(path)
+    path.write_bytes(b"")
+    with pytest.raises(ValueError, match="invalid model file"):
+        HMM.load(path)
+
+
 def test_feature_options_have_the_right_type():
     for options in ({"window": 1.5}, {"affixes": ("2",)}, {"line_bag": 1}, {"word_tracking": None}):
         with pytest.raises(TypeError):
