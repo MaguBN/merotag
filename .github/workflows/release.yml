@@ -1,0 +1,121 @@
+name: Release
+
+# Builds and tests the packages. On main, it also publishes them to TestPyPI
+# if the version in pyproject.toml is not there yet.
+
+on:
+  push:
+    branches: [main]
+    paths: [pyproject.toml]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - MANIFEST.in
+      - pyproject.toml
+      - setup.py
+      - src/tn_seq_label/_c/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Check if the version is already published
+        id: check
+        run: |
+          python - <<'EOF'
+          import os, tomllib, urllib.error, urllib.request
+
+          with open("pyproject.toml", "rb") as f:
+              project = tomllib.load(f)["project"]
+          name, version = project["name"], project["version"]
+          try:
+              urllib.request.urlopen(f"https://test.pypi.org/pypi/{name}/{version}/json")
+              new = False
+          except urllib.error.HTTPError as exc:
+              if exc.code != 404:
+                  raise
+              new = True
+          on_main = os.environ["GITHUB_REF"] == "refs/heads/main"
+          print(f"{name} {version}: new={new}, on main={on_main}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              print(f"publish={str(new and on_main).lower()}", file=f)
+          EOF
+
+  wheels:
+    name: Wheels, ${{ matrix.os }}
+    needs: version
+    if: github.event_name == 'pull_request' || needs.version.outputs.publish == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Build and test
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93  # v4.4.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist-${{ matrix.os }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: Source package
+    needs: version
+    if: github.event_name == 'pull_request' || needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Build and check
+        run: |
+          python -m pip install build twine
+          python -m build --sdist
+          python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist-source
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  testpypi:
+    name: Publish to TestPyPI
+    needs: [version, wheels, sdist]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/tn-seq-label/
+    permissions:
+      id-token: write  # Trusted Publishing: no password or token is stored
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
