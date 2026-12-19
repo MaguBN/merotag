@@ -776,7 +776,9 @@ def _record_to_sequence(
     if not isinstance(rec, dict):
         if not isinstance(rec, (list, tuple)):
             raise AnnotationError(f"{where}: unsupported record {rec!r}")
-        return as_sequence(rec, name or where, reverse_lines, label_set)
+        seq = as_sequence(rec, where, reverse_lines, label_set)
+        seq.name = name
+        return seq
 
     key = "tokens" if text_col == "text" and "tokens" in rec else text_col
     if key not in rec:

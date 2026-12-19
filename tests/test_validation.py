@@ -9,6 +9,7 @@ from tn_seq_label import (
     FeatureConfig,
     LinearChainCRF,
     Sequence,
+    as_sequence,
     load_ann_dir,
     load_conll,
     load_csv,
@@ -184,3 +185,35 @@ def test_unsupported_records(tmp_path):
         load_data([{"tokens": ["a"], "labels": 5}])
     with pytest.raises(AnnotationError, match="rows with named columns"):
         load_data(_write(tmp_path / "a.json", "[[1]]"), group_col="id")
+
+
+def test_label_numbers_must_have_a_name():
+    class Names:
+        names = ["DET", "NOUN"]
+
+    class Dataset(list):  # the interface of a Hugging Face Dataset
+        column_names = ["tokens", "labels"]
+        features = {"labels": [Names()]}
+
+    assert load_data(Dataset([{"tokens": ["a", "b"], "labels": [1, -1]}]))[0].y == ["NOUN", None]
+    with pytest.raises(AnnotationError, match="label 2 is out of range for 2 names"):
+        load_data(Dataset([{"tokens": ["a"], "labels": [2]}]))
+
+
+def test_smallest_and_largest_valid_options():
+    assert LinearChainCRF(c2=0, max_iter=5).fit(X, Y).predict(X) == Y
+    assert MEMM(prob_floor=1).fit(X, Y).predict(X) == [["DET", "DET"]] * 2  # all equal
+    with pytest.raises(ValueError, match="c2 must not be negative"):
+        LinearChainCRF(c2=-1e-9).fit(X, Y)
+
+
+def test_error_messages_name_the_item(tmp_path):
+    with pytest.raises(AnnotationError, match="^item 1: "):
+        load_data([["a"], [("a", "b", "c")]])
+    with pytest.raises(AnnotationError, match="^<data>: "):
+        as_sequence([("a", "b", "c")])
+    with pytest.raises(AnnotationError, match="^mine: "):
+        as_sequence([("a", "X")], "mine", label_set=["Y"])
+    path = _write(tmp_path / "a.csv", "text,labels\na,X\nb,X Y\n")
+    with pytest.raises(ValueError, match=r"a\.csv: row 1: 2 labels for 1 tokens"):
+        load_data(path)

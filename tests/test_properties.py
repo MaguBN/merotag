@@ -114,13 +114,14 @@ def test_hmm_update_in_any_number_of_parts(seed):
 # ---------------------------------------------------------------- MEMM
 
 
+@pytest.mark.parametrize("C", [0.2, 5.0])
 @pytest.mark.parametrize("class_weight", [None, "balanced"])
 @pytest.mark.parametrize("seed", SEEDS)
-def test_memm_update_reaches_the_minimum(seed, class_weight):
+def test_memm_update_reaches_the_minimum(seed, class_weight, C):
     """The result is compared with a direct solution by another method."""
     X, Y = _corpus(seed, size=8, vocabulary="ab", longest=3)
     new_x, new_y = _corpus(seed + 50, size=6, vocabulary="ab", longest=3)
-    model = MEMM(features=IDENTITY, class_weight=class_weight, max_iter=2000).fit(X, Y)
+    model = MEMM(C, 2000, class_weight, features=IDENTITY).fit(X, Y)
     before = np.vstack([model.W, model.P, model.b])
     model.update(new_x, new_y)
     after = np.vstack([model.W, model.P, model.b])
