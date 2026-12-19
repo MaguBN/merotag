@@ -2,6 +2,7 @@
 #include "kernels.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 /* Replace scores by log-probabilities of at least floor. */
@@ -33,10 +34,11 @@ int tn_viterbi(const double *emis, const double *trans, const double *start,
                ptrdiff_t n_labels, ptrdiff_t *path, double *score)
 {
     const ptrdiff_t T = n_steps, L = n_labels;
-    /* These sizes do not exceed those of trans and emis, so they cannot overflow,
-       except for the first with one or two labels, which is small. calloc only
-       avoids a false warning about uninitialised memory */
-    double *memory = calloc((log_floor ? 3 : 2) * (size_t)L, sizeof(double));
+    /* No array can be this large, but a wrong size must not pass unnoticed */
+    if ((size_t)L > SIZE_MAX / sizeof(ptrdiff_t) / (size_t)T)
+        return -1;
+    /* calloc checks its size, and avoids a false warning about uninitialised memory */
+    double *memory = calloc((size_t)L, (log_floor ? 3 : 2) * sizeof(double));
     ptrdiff_t *back = malloc((size_t)T * (size_t)L * sizeof(ptrdiff_t));
     if (!memory || !back) {
         free(memory);
