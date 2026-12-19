@@ -262,7 +262,12 @@ GitHub Actions runs the tests on Linux, Windows, and macOS with Python 3.11 to 3
 
 ## Releases
 
-The version is in `pyproject.toml`. When a pull request that changes it is merged into `main`, GitHub Actions builds and tests the packages for Linux, Windows, and macOS and publishes them to TestPyPI (`.github/workflows/release.yml`). A version can be published only once.
+The version is in `pyproject.toml`. When a pull request that changes it is merged into `main`, GitHub Actions builds and tests the packages for Linux, Windows, and macOS and publishes them (`.github/workflows/release.yml`):
+
+- Every version goes to TestPyPI.
+- Final versions, such as `0.1.0`, then go to PyPI after an approval on GitHub. Release candidates, such as `0.2.0rc1`, do not.
+
+A version can be published only once.
 
 ## License
 
