@@ -8,7 +8,7 @@
 | `.npz` | Compressed NumPy arrays | Smallest files |
 | `.safetensors` | Arrays without compression | Fastest. Requires `pip install "tn-seq-label[safetensors]"` |
 
-All formats hold the same values with full precision. Loading a file never executes code. Other extensions raise `ValueError`.
+All formats hold the same values with full precision. Other extensions raise `ValueError`.
 
 ```python
 from tn_seq_label import LinearChainCRF
@@ -21,6 +21,23 @@ loaded.update([["a", "cat"]], [["DET", "NOUN"]])  # continue training
 ```
 
 `load` must be called on the class that saved the file: `HMM.load`, `MEMM.load`, or `LinearChainCRF.load`. Another class raises `ValueError`. The file does not hold `backend`, `verbose`, or `opt_result`.
+
+## Files from other people
+
+`load` never executes code from a file, and it checks the content: names, sizes, types, and values. A file that is damaged, or that was changed in a way that makes it invalid, raises `ValueError` with the path.
+
+This does not make every file safe to use. The creator of a model chooses its labels and weights, so a valid file can still give wrong labels on purpose. It also chooses options that set how long a prediction takes:
+
+- `word_tracking` can be a regular expression, which is run on every token. Some expressions take an extremely long time with certain tokens (ReDoS).
+- `line_flow=True` gives each token the words of all earlier lines, so the time and memory can grow with the square of the length of a text with many lines.
+- A very large `window` makes every token slow.
+
+Look at the options before you predict with a model that you do not trust, and limit the size of the texts and the time of the process:
+
+```python
+options = loaded.cfg
+assert options.word_tracking is False and not options.line_flow and options.window <= 5
+```
 
 ## Content
 

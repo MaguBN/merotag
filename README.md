@@ -40,6 +40,7 @@ tests/
 ├── test_load_data.py # Input format, separator, and data source tests
 ├── test_tables.py # DataFrame, array, separate label, and one-token-per-row tests
 ├── test_persistence.py # Model file and continued training tests
+├── test_model_files.py # Damaged and malicious model file tests
 ├── test_kernels.py # C and Python comparison and C speed tests
 ├── test_validation.py # Invalid input tests
 ├── test_usage.py # Equivalence of every way of giving data to the models
@@ -103,7 +104,7 @@ crf_marginals = crf_loaded.marginals(sample)
 | `.npz` | Compressed NumPy arrays |
 | `.safetensors` | Fastest to save and load; requires `pip install "tn-seq-label[safetensors]"` |
 
-All formats hold the same parameters and do not execute code when loaded.
+All formats hold the same parameters. `load` does not execute code from the file and checks its content; see [files from other people](https://github.com/MaguBN/tn-seq-label/blob/main/docs/model-files.md#files-from-other-people).
 
 ### Continue training
 
