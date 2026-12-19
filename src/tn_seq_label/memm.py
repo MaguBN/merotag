@@ -23,17 +23,11 @@ _FORMAT = "tn-seq-label-memm/1"
 _SOLVERS = ("lbfgs", "newton-cg", "sag", "saga")
 
 
-def _check_C(C: float) -> None:
-    if not C > 0:
-        raise ValueError(f"C must be positive, got {C}")
-
-
 def _regularisation(C: float) -> Dict[str, float]:
     """Return the ``LogisticRegression`` argument equivalent to ``C``.
 
     scikit-learn 1.10 replaced ``C`` with ``alpha = 1 / C``.
     """
-    _check_C(C)
     if "alpha" in inspect.signature(LogisticRegression).parameters:
         return {"alpha": 1.0 / C}
     return {"C": C}
@@ -144,7 +138,7 @@ class MEMM:
     Raises
     ------
     ValueError
-        If an option is not valid. ``C`` is checked in ``fit`` and ``update``.
+        If an option is not valid.
 
     Examples
     --------
@@ -173,14 +167,6 @@ class MEMM:
             prob_floor = config.prob_floor
             min_count = config.min_count
             features = config.features
-        if solver not in _SOLVERS:
-            raise ValueError(f"solver must be one of {_SOLVERS}, got {solver!r}")
-        if class_weight not in (None, "balanced"):
-            raise ValueError(
-                f"class_weight must be 'balanced' or None, got {class_weight!r}"
-            )
-        if not 0 <= prob_floor <= 1:
-            raise ValueError(f"prob_floor must be between 0 and 1, got {prob_floor}")
         self.C = float(C)
         self.max_iter = int(max_iter)
         self.class_weight = class_weight
@@ -194,6 +180,24 @@ class MEMM:
         self.W: Optional[np.ndarray] = None  # (attributes, labels)
         self.P: Optional[np.ndarray] = None  # (previous labels + start, labels)
         self.b: Optional[np.ndarray] = None  # (labels,)
+        self._check_options()
+
+    def _check_options(self) -> None:
+        """Check the values that can be changed between calls."""
+        if not self.C > 0:
+            raise ValueError(f"C must be positive, got {self.C}")
+        if not self.max_iter >= 1:
+            raise ValueError(f"max_iter must be at least 1, got {self.max_iter}")
+        if self.solver not in _SOLVERS:
+            raise ValueError(f"solver must be one of {_SOLVERS}, got {self.solver!r}")
+        if self.class_weight not in (None, "balanced"):
+            raise ValueError(
+                f"class_weight must be 'balanced' or None, got {self.class_weight!r}"
+            )
+        if not 0 <= self.prob_floor <= 1:
+            raise ValueError(
+                f"prob_floor must be between 0 and 1, got {self.prob_floor}"
+            )
 
     @property
     def config(self) -> MEMMConfig:
@@ -234,10 +238,11 @@ class MEMM:
         Raises
         ------
         ValueError
-            If no token has a label, or ``C`` is not positive.
+            If no token has a label.
         """
+        self._check_options()
         seqs = self._labelled(load_data(data, y, sep=sep, **load_options))
-        labels = sorted({lab for s in seqs for lab in s.y if lab is not None})
+        labels = sorted({lab for s in seqs for lab in s.y or [] if lab is not None})
         feats, previous, targets = self._examples(seqs, labels)
         index = FeatureIndex(self.min_count).fit([feats])
         X = sparse.hstack([index.transform(feats), previous]).tocsr()
@@ -283,10 +288,10 @@ class MEMM:
         """
         if self.W is None or self.P is None or self.b is None:
             raise RuntimeError("model must be fitted before it is updated")
-        _check_C(self.C)
+        self._check_options()
         seqs = self._labelled(load_data(data, y, sep=sep, **load_options))
         n_old = len(self.labels)
-        found = sorted({lab for s in seqs for lab in s.y if lab is not None})
+        found = sorted({lab for s in seqs for lab in s.y or [] if lab is not None})
         labels = self.labels + [lab for lab in found if lab not in self.labels]
         feats, previous, targets = self._examples(seqs, labels)
         index = self.index.copy().extend([feats])
@@ -332,7 +337,7 @@ class MEMM:
         prev_cols: List[int] = []
         for s in seqs:
             prev: Optional[int] = start
-            for attrs, lab in zip(sequence_features(s, self.cfg), s.y):
+            for attrs, lab in zip(sequence_features(s, self.cfg), s.y or []):
                 if lab is None:
                     prev = None
                     continue
@@ -436,7 +441,7 @@ class MEMM:
         return {
             "format": _FORMAT,
             "labels": self.labels,
-            "attributes": sorted(self.index.attr2id, key=self.index.attr2id.get),
+            "attributes": sorted(self.index.attr2id, key=self.index.attr2id.__getitem__),
             "W": self.W,
             "P": self.P,
             "b": self.b,

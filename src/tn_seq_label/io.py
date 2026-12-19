@@ -5,6 +5,7 @@ import csv
 import itertools
 import json
 import os
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import (
@@ -31,6 +32,8 @@ SUPPORTED_EXTENSIONS = TEXT_EXTENSIONS + (
     ".conll",
     ".conllu",
 )
+
+_csv_lock = threading.Lock()
 
 
 class AnnotationError(ValueError):
@@ -73,7 +76,8 @@ class Sequence:
     TypeError
         If ``lines`` is a flat list of tokens.
     ValueError
-        If ``labels`` does not have the layout of ``lines``.
+        If ``labels`` does not have the layout of ``lines``, or ``order`` does not
+        have every position once.
 
     Examples
     --------
@@ -98,10 +102,13 @@ class Sequence:
             sizes = [len(ln) for ln in self.lines]
             if [len(row) for row in self.labels] != sizes:
                 raise ValueError("labels must have the same layout as lines")
-        if not self.order:
-            self.order = [
-                (i, j) for i, ln in enumerate(self.lines) for j in range(len(ln))
-            ]
+        positions = [(i, j) for i, ln in enumerate(self.lines) for j in range(len(ln))]
+        if self.order:
+            self.order = [(i, j) for i, j in self.order]
+            if self.order != positions and sorted(self.order) != positions:
+                raise ValueError("order must have every (line, column) position once")
+        else:
+            self.order = positions
 
     @property
     def tokens(self) -> List[str]:
@@ -142,6 +149,21 @@ def _open_text(path: PathLike, newline: Optional[str] = None) -> Iterator[Any]:
             yield f
     except UnicodeDecodeError as exc:
         raise ValueError(f"{os.fspath(path)}: the file is not UTF-8 ({exc})") from exc
+
+
+@contextmanager
+def _long_csv_fields() -> Iterator[None]:
+    """Accept long CSV fields inside the block.
+
+    Python has one limit for the whole process, so only one thread may change it.
+    """
+    with _csv_lock:
+        previous = csv.field_size_limit()
+        csv.field_size_limit(max(previous, 1 << 30))
+        try:
+            yield
+        finally:
+            csv.field_size_limit(previous)
 
 
 def check_label(
@@ -230,6 +252,8 @@ def _label_text(x: Any, names: Optional[PySequence[str]] = None) -> Optional[str
     if isinstance(x, float) and x.is_integer():  # integer column with missing values
         x = int(x)
     if names is not None and isinstance(x, int):
+        if isinstance(x, bool):
+            raise AnnotationError(f"label {x} is not a number or a name")
         if x < 0:
             return None
         if x >= len(names):
@@ -453,8 +477,8 @@ def parse_ann_text(
     """
     _check_sep(sep)
     allowed = _label_tuple(label_set)
-    rows = [raw.strip().split() for raw in text.splitlines()]
-    rows = [(n, r) for n, r in enumerate(rows, 1) if r]
+    split = [raw.split() for raw in text.splitlines()]
+    rows = [(n, r) for n, r in enumerate(split, 1) if r]
     if annotated is None:
         annotated = any(sep in t for _, r in rows for t in r)
     if not annotated and require_labels:
@@ -645,10 +669,9 @@ def load_csv(
         If a column is missing, a row has more cells than the header, or the
         number of labels is wrong.
     """
-    csv.field_size_limit(1 << 30)
     label_set = _label_tuple(label_set)
     out: List[Sequence] = []
-    with _open_text(path, newline="") as f:
+    with _long_csv_fields(), _open_text(path, newline="") as f:
         reader = csv.DictReader(f, delimiter=delimiter)
         if reader.fieldnames is not None and text_col not in reader.fieldnames:
             raise ValueError(

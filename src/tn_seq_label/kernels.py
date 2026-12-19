@@ -6,7 +6,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 try:
-    from . import _ckernels
+    from . import _ckernels  # type: ignore[attr-defined]
 except ImportError:  # installed without a C compiler
     _ckernels = None
 

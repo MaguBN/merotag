@@ -140,6 +140,11 @@ class LinearChainCRF:
 
     Arrays are ``None`` until the model is fitted.
 
+    Raises
+    ------
+    ValueError
+        If an option is not valid.
+
     Examples
     --------
     >>> model = LinearChainCRF().fit([[("the", "DET"), ("dog", "NOUN")]])
@@ -177,7 +182,17 @@ class LinearChainCRF:
         self.U: Optional[np.ndarray] = None
         self.s: Optional[np.ndarray] = None
         self.e: Optional[np.ndarray] = None
-        self.opt_result = None
+        self.opt_result: Any = None
+        self._check_options()
+
+    def _check_options(self) -> None:
+        """Check the values that can be changed between calls."""
+        if not 0 <= self.c2 < np.inf:
+            raise ValueError(f"c2 must not be negative, got {self.c2}")
+        if not self.max_iter >= 1:
+            raise ValueError(f"max_iter must be at least 1, got {self.max_iter}")
+        if not self.tol >= 0:
+            raise ValueError(f"tol must not be negative, got {self.tol}")
 
     @property
     def config(self) -> CRFConfig:
@@ -311,7 +326,7 @@ class LinearChainCRF:
         Raises
         ------
         ValueError
-            If no token has a label, or ``weights`` or ``c2`` is not valid.
+            If no token has a label, or ``weights`` is not valid.
         """
         seqs = load_data(data, y, sep=sep, **load_options)
         return self._train(seqs, weights, update=False)
@@ -345,8 +360,7 @@ class LinearChainCRF:
         weights: Optional[PySequence[float]],
         update: bool,
     ) -> "LinearChainCRF":
-        if not self.c2 >= 0:
-            raise ValueError(f"c2 must not be negative, got {self.c2}")
+        self._check_options()
         if weights is None:
             weights = [1.0] * len(seq_list)
         elif len(weights) != len(seq_list):
@@ -383,7 +397,7 @@ class LinearChainCRF:
         sizes = (len(index), len(labels))
         shapes = self._shapes(*sizes)
         if update:
-            previous = (self.W, self.U, self.s, self.e)
+            previous: Any = (self.W, self.U, self.s, self.e)
             center = self._pack(*(resize(a, sh) for a, sh in zip(previous, shapes)))
             theta0 = center
         else:
@@ -544,7 +558,7 @@ class LinearChainCRF:
         return {
             "format": _FORMAT,
             "labels": self.labels,
-            "attributes": sorted(self.index.attr2id, key=self.index.attr2id.get),
+            "attributes": sorted(self.index.attr2id, key=self.index.attr2id.__getitem__),
             "W": self.W,
             "U": self.U,
             "s": self.s,

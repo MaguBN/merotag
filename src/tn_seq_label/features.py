@@ -145,7 +145,7 @@ def _compute_seen(lines: List[List[str]], pattern: Optional[str]) -> Dict:
 
 
 def _compute_sources(
-    lines: List[List[str]], pattern: Optional[str]
+    lines: List[List[str]], pattern: str
 ) -> Dict[Tuple[int, int], Tuple[str, frozenset]]:
     """Sources of each tracked word, taken from earlier lines that start with it.
 
@@ -247,7 +247,7 @@ def sequence_features(
         return [["bias", "w=" + tok] for tok in seq.tokens]
 
     seen = _compute_seen(lines, pattern) if cfg.word_tracking else {}
-    sources = _compute_sources(lines, pattern) if cfg.word_tracking else {}
+    sources = _compute_sources(lines, pattern) if pattern is not None else {}
     history = _compute_history(lines, pattern) if cfg.line_flow else []
     line_attrs = [
         _line_attributes(lines, i, cfg) if ln else ([], [])
@@ -346,9 +346,16 @@ class FeatureIndex:
         As given.
     attr2id : dict of str to int
         Column of each feature. ``len(index)`` is the number of columns.
+
+    Raises
+    ------
+    ValueError
+        If ``min_count`` is below 1.
     """
 
     def __init__(self, min_count: int = 1):
+        if not min_count >= 1:
+            raise ValueError(f"min_count must be at least 1, got {min_count}")
         self.min_count = min_count
         self.attr2id: Dict[str, int] = {}
 
@@ -425,8 +432,7 @@ class FeatureIndex:
         columns: List[int] = []
         ends = [0]
         for pos in feats:
-            row = set(map(get, pos))
-            row.discard(None)
+            row = {k for k in map(get, pos) if k is not None}
             columns.extend(sorted(row))
             ends.append(len(columns))
         return sparse.csr_matrix(

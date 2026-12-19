@@ -20,6 +20,11 @@ def _copy_counts(counts: Dict[str, Counter]) -> Dict[str, Counter]:
     return defaultdict(Counter, {k: Counter(c) for k, c in counts.items()})
 
 
+def _check_alpha(alpha: float) -> None:
+    if not 0 < alpha < math.inf:
+        raise ValueError(f"alpha must be positive, got {alpha}")
+
+
 @dataclass
 class HMMConfig:
     """Hyperparameters of ``HMM``.
@@ -83,6 +88,11 @@ class HMM:
 
     Counts and arrays are ``None`` until the model is fitted.
 
+    Raises
+    ------
+    ValueError
+        If ``alpha`` is not positive.
+
     Examples
     --------
     >>> model = HMM().fit([[("the", "DET"), ("dog", "NOUN")]])
@@ -98,6 +108,7 @@ class HMM:
     ):
         if config is not None:
             alpha = config.alpha
+        _check_alpha(alpha)
         self.alpha = float(alpha)
         self.backend = resolve_backend(backend)
         self.labels: List[str] = []
@@ -140,7 +151,7 @@ class HMM:
         Raises
         ------
         ValueError
-            If no token has a label, or ``alpha`` is not positive.
+            If no token has a label.
         """
         seqs = load_data(data, y, sep=sep, **load_options)
         return self._count(seqs, Counter(), defaultdict(Counter), defaultdict(Counter))
@@ -204,8 +215,7 @@ class HMM:
     ) -> None:
         """Compute smoothed log-probabilities and store them with the counts."""
         a_smooth = self.alpha
-        if not a_smooth > 0:
-            raise ValueError(f"alpha must be positive, got {a_smooth}")
+        _check_alpha(a_smooth)
         cnt = {a: sum(c.values()) for a, c in emit.items() if c}
         labels = sorted(cnt)
         vocab_size = len(set().union(*emit.values())) + 1  # +1 for unseen tokens
@@ -235,6 +245,7 @@ class HMM:
         """Return the log emission score of ``obs`` per label, cached for known tokens."""
         row = self._emissions.get(obs)
         if row is None:
+            assert self.emit is not None and self.den is not None
             counts = [self.emit[a].get(obs, 0) for a in self.labels]
             if not any(counts):
                 return np.array(self.unk)

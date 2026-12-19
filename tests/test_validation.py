@@ -1,4 +1,7 @@
 """Tests for invalid input: it must give a clear error instead of a wrong result."""
+import csv
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 
@@ -15,6 +18,7 @@ from tn_seq_label import (
     load_csv,
     load_data,
     load_json,
+    natural_predictions,
     parse_ann_text,
 )
 
@@ -34,6 +38,20 @@ def test_sequence_layout_is_checked():
         Sequence([["the", "dog"]], [["DET"]])
     with pytest.raises(ValueError, match="same layout"):
         Sequence([["the"], ["dog"]], [["DET", "NOUN"]])
+
+
+@pytest.mark.parametrize(
+    "order", [[(0, 0)], [(0, 0), (0, 0)], [(0, 0), (0, 2)], [(0, 0), (0, -1)]]
+)
+def test_order_must_have_every_position_once(order):
+    with pytest.raises(ValueError, match="order must have every"):
+        Sequence([["the", "dog"]], order=order)
+
+
+def test_order_may_hold_lists():  # as read from a JSON file
+    seq = Sequence([["the", "dog"]], [["DET", "NOUN"]], order=[[0, 1], [0, 0]])
+    assert seq.order == [(0, 1), (0, 0)] and seq.y == ["NOUN", "DET"]
+    assert natural_predictions(seq, seq.y) == ["DET", "NOUN"]
 
 
 def test_token_before_the_separator_is_required():
@@ -57,6 +75,18 @@ def test_quotation_mark_tokens_in_tsv(tmp_path):
         load_data(path, **options)
     _write(path, header + '1\t""""\tP\n1\tdog\tN\n')
     assert load_data(path, **options)[0].tokens == ['"', "dog"]
+
+
+def test_reading_a_csv_keeps_the_field_size_limit(tmp_path):
+    path = _write(tmp_path / "a.csv", "text\n" + "a " * 100_000 + "\n")
+    bad = _write(tmp_path / "b.csv", "text\na,b\n")
+    before = csv.field_size_limit()
+    assert before < 200_000  # shorter than the text
+    with ThreadPoolExecutor(8) as pool:
+        assert {len(s[0]) for s in pool.map(load_csv, [path] * 40)} == {100_000}
+    with pytest.raises(ValueError, match="more cells"):
+        load_csv(bad)
+    assert csv.field_size_limit() == before
 
 
 def test_unknown_labels_in_a_csv_json_list(tmp_path):
@@ -110,13 +140,35 @@ def test_affixes_are_stored_as_a_tuple():
     assert cfg.affixes == (1, 4) and FeatureConfig.from_dict(cfg.to_dict()) == cfg
 
 
+INVALID = [
+    (HMM, "alpha", (0, -1, np.nan, np.inf)),
+    (MEMM, "C", (0, -1, np.nan)),
+    (MEMM, "max_iter", (0, -1)),
+    (MEMM, "class_weight", ("equal",)),
+    (MEMM, "prob_floor", (-0.1, 1.5, np.nan)),
+    (MEMM, "solver", ("x",)),
+    (MEMM, "min_count", (0, -1)),
+    (LinearChainCRF, "c2", (-1e-9, np.nan, np.inf)),
+    (LinearChainCRF, "max_iter", (0, -1)),
+    (LinearChainCRF, "tol", (-1e-9, np.nan)),
+    (LinearChainCRF, "min_count", (0, -1)),
+]
+
+
 @pytest.mark.parametrize(
-    "options",
-    [{"class_weight": "equal"}, {"prob_floor": -0.1}, {"prob_floor": 1.5}, {"solver": "x"}],
+    "model_cls, name, value", [(m, n, v) for m, n, values in INVALID for v in values]
 )
-def test_invalid_memm_options(options):
-    with pytest.raises(ValueError, match=next(iter(options))):
-        MEMM(**options)
+def test_invalid_model_options(model_cls, name, value):
+    with pytest.raises(ValueError, match=f"^{name} must"):
+        model_cls(**{name: value})
+    # An attribute that is changed later is checked by the training
+    model = model_cls().fit(X, Y)
+    valid = getattr(model, name)
+    setattr(model, name, value)
+    with pytest.raises(ValueError, match=f"^{name} must"):
+        model.fit([["x"]], [["OTHER"]])
+    setattr(model, name, valid)
+    assert model.predict(X) == Y
 
 
 @pytest.mark.filterwarnings("error")
@@ -198,13 +250,13 @@ def test_label_numbers_must_have_a_name():
     assert load_data(Dataset([{"tokens": ["a", "b"], "labels": [1, -1]}]))[0].y == ["NOUN", None]
     with pytest.raises(AnnotationError, match="label 2 is out of range for 2 names"):
         load_data(Dataset([{"tokens": ["a"], "labels": [2]}]))
+    with pytest.raises(AnnotationError, match="label True is not a number or a name"):
+        load_data(Dataset([{"tokens": ["a"], "labels": [True]}]))
 
 
 def test_smallest_and_largest_valid_options():
-    assert LinearChainCRF(c2=0, max_iter=5).fit(X, Y).predict(X) == Y
+    assert LinearChainCRF(c2=0, tol=0, max_iter=5).fit(X, Y).predict(X) == Y
     assert MEMM(prob_floor=1).fit(X, Y).predict(X) == [["DET", "DET"]] * 2  # all equal
-    with pytest.raises(ValueError, match="c2 must not be negative"):
-        LinearChainCRF(c2=-1e-9).fit(X, Y)
 
 
 def test_error_messages_name_the_item(tmp_path):
