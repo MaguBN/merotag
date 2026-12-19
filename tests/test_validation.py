@@ -156,3 +156,31 @@ def test_lines_without_tokens():
     seq = Sequence([["the", "dog"], [], ["it"]], [["DET", "NOUN"], [], ["PRON"]])
     for model_cls in (HMM, MEMM, LinearChainCRF):
         assert len(model_cls().fit([seq]).predict([seq])[0]) == 3
+
+
+@pytest.mark.parametrize(
+    "items", [[("the", "DET"), "dog"], [("a", "b", "c")], [(1, "DET")], [["a"], ["b"]], [1, 2]]
+)
+def test_lists_must_hold_only_tokens_or_only_pairs(items):
+    with pytest.raises(AnnotationError, match="only string tokens or only"):
+        load_data([items])
+
+
+def test_pandas_missing_values():
+    pd = pytest.importorskip("pandas")
+    labels = pd.array(["DET", pd.NA], dtype="string")
+    table = pd.DataFrame({"id": [1, 1], "text": ["the", "dog"], "labels": labels})
+    assert load_data(table, group_col="id")[0].y == ["DET", None]
+    table.loc[1, "text"] = None
+    with pytest.raises(AnnotationError, match="missing token"):
+        load_data(table, group_col="id")
+
+
+def test_unsupported_records(tmp_path):
+    for record in (5, {"tokens": 5}, {"tokens": ["a", 5]}, {"words": ["a"]}):
+        with pytest.raises(ValueError, match="item 0"):
+            load_data([record])
+    with pytest.raises(ValueError, match="labels must be a list or a string"):
+        load_data([{"tokens": ["a"], "labels": 5}])
+    with pytest.raises(AnnotationError, match="rows with named columns"):
+        load_data(_write(tmp_path / "a.json", "[[1]]"), group_col="id")

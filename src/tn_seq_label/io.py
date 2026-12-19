@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import itertools
 import json
 import os
 from contextlib import contextmanager
@@ -373,7 +374,6 @@ def _pair_sequences(
                 _parse_labels(labels),
                 f"item {k}",
                 label_set,
-                allow_unknown=True,
             )
         out.append(seq)
     return out
@@ -384,25 +384,23 @@ def _align_labels(
     flat: List[Optional[str]],
     where: str,
     label_set: Optional[Iterable[str]],
-    allow_unknown: bool = False,
 ) -> List[List[Optional[str]]]:
-    """Arrange flat labels in the layout of ``lines`` and validate them."""
+    """Arrange flat labels in the layout of ``lines`` and validate them.
+
+    ``None`` is an unknown label and is always allowed.
+    """
     n = sum(len(ln) for ln in lines)
     if len(flat) != n:
         raise ValueError(f"{where}: {len(flat)} labels for {n} tokens")
     allowed = _label_tuple(label_set)
     it = iter(flat)
-    out: List[List[Optional[str]]] = []
-    for ln in lines:
-        row: List[Optional[str]] = []
-        for _ in ln:
-            lab = next(it)
-            if lab is None and allow_unknown:
-                row.append(None)
-            else:
-                row.append(check_label(lab, allowed, where))
-        out.append(row)
-    return out
+    return [
+        [
+            None if lab is None else check_label(lab, allowed, where)
+            for lab in itertools.islice(it, len(ln))
+        ]
+        for ln in lines
+    ]
 
 
 def parse_ann_text(
@@ -683,7 +681,6 @@ def load_csv(
                     _parse_labels(raw),
                     f"{path}: row {k}",
                     label_set,
-                    allow_unknown=True,
                 )
             seq.meta = {
                 key: val
@@ -750,7 +747,7 @@ def as_sequence(
     ):
         lines = [[x[0] for x in items]]
         flat = [_label_text(x[1]) for x in items]
-        labels = _align_labels(lines, flat, where, label_set, allow_unknown=True)
+        labels = _align_labels(lines, flat, where, label_set)
     else:
         raise AnnotationError(
             f"{where}: expected only string tokens or only (token, label) pairs"
@@ -808,7 +805,7 @@ def _record_to_sequence(
         raise AnnotationError(f"{where}: {key!r} must be a string or a list")
     if has_labels:
         seq.labels = _align_labels(
-            seq.lines, _parse_labels(raw, names), where, label_set, allow_unknown=True
+            seq.lines, _parse_labels(raw, names), where, label_set
         )
     seq.meta = {k: v for k, v in rec.items() if k not in (key, label_col)}
     return seq

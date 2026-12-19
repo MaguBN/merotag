@@ -40,6 +40,9 @@ tests/
 ├── test_persistence.py # Model file and continued training tests
 ├── test_kernels.py # C and Python comparison and C speed tests
 ├── test_validation.py # Invalid input tests
+├── test_usage.py # Equivalence of every way of giving data to the models
+├── test_properties.py # Random data, independent calculations, and mathematical properties
+├── test_features.py # Exact feature tests
 ├── test_docs.py  # Documentation completeness and example tests
 ├── test_hmm.py   # HMM training, OOV smoothing, and round-trip tests
 ├── test_memm.py  # MEMM training, features, brute-force Viterbi, and round-trip tests
