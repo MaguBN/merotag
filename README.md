@@ -62,7 +62,7 @@ setup.py          # Compiles the C code
 pip install tn-seq-label
 ```
 
-Python 3.10 or later is required. An installation from source compiles the C code. Without a C compiler, the package is installed with Python only.
+Python 3.11 or later is required. An installation from source compiles the C code. Without a C compiler, the package is installed with Python only.
 
 To develop the package, run this in a copy of the repository, and again after changing a file in `_c/`:
 
@@ -258,7 +258,7 @@ print(seqs[0].tokens, seqs[0].y)
 pytest -v
 ```
 
-GitHub Actions runs the tests on Linux, Windows, and macOS with Python 3.10 to 3.15 (`.github/workflows/ci.yml`). It also tests the minimum dependency versions, Python without the GIL, an installation without a C compiler, the source package, and the C code with memory checks, and runs `ruff check .` and `mypy`. Tests with the mark `speed` compare running times and are not run there.
+GitHub Actions runs the tests on Linux, Windows, and macOS with Python 3.11 to 3.15 (`.github/workflows/ci.yml`). It also tests the minimum dependency versions, Python without the GIL, an installation without a C compiler, the source package, and the C code with memory checks, and runs `ruff check .` and `mypy`. Tests with the mark `speed` compare running times and are not run there.
 
 ## Releases
 

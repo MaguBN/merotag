@@ -8,7 +8,7 @@ version = "0.1.0rc1"
 description = "Traditional NLP sequence labelling models (HMM, MEMM, CRF) for training, saving, and executing."
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 authors = [{ name = "MaguBN" }]
 keywords = ["nlp", "sequence labelling", "pos tagging", "ner", "hmm", "memm", "crf", "viterbi"]
 classifiers = [
@@ -19,7 +19,6 @@ classifiers = [
     "Programming Language :: C",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -68,10 +67,7 @@ markers = ["speed: compares running times, so it is not run on shared computers"
 
 [tool.cibuildwheel]
 archs = ["auto64"]
-skip = [
-    "*-musllinux_*",  # scikit-learn has no wheels for it
-    "cp310-win_arm64",  # NumPy has no wheels for it
-]
+skip = ["*-musllinux_*"]  # scikit-learn has no wheels for it
 test-requires = ["pytest"]
 test-environment = { PIP_ONLY_BINARY = ":all:" }
 test-command = [
