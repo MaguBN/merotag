@@ -48,5 +48,5 @@ select = ["E4", "E7", "E9", "F"]
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["scipy.*", "sklearn.*"]
+module = ["safetensors.*", "scipy.*", "sklearn.*"]
 ignore_missing_imports = true
