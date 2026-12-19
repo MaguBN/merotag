@@ -17,7 +17,26 @@ defaults:
   run:
     shell: bash
 
+env:
+  PYTEST_ADDOPTS: -m "not speed"  # running times vary too much on shared computers
+
 jobs:
+  lint:
+    name: Lint and types
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install numpy ruff==0.17.8 mypy==2.5.0
+      - run: ruff check .
+      - run: mypy
+
   test:
     name: ${{ matrix.os }}, Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
@@ -119,4 +138,4 @@ jobs:
         run: |
           export LD_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)"
           PYTHONPATH=src python -c "from tn_seq_label import resolve_backend; resolve_backend('c')"
-          python -m pytest -k "not five_times"
+          python -m pytest

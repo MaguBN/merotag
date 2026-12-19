@@ -446,6 +446,7 @@ def _best_time(function, repeat=5):
 
 
 @needs_c
+@pytest.mark.speed
 @pytest.mark.parametrize("name", ["forward_backward", "viterbi"])
 def test_c_is_at_least_five_times_faster(name):
     emis, trans, start, end = _potentials(20, 30, 10)
