@@ -114,6 +114,30 @@ jobs:
       - name: Test the installed package
         run: python -m pytest -o pythonpath=
 
+  sdist:
+    name: Installation from the source package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Build and install
+        run: |
+          python -m pip install build
+          python -m build --sdist
+          python -m pip install "$(echo dist/*.tar.gz)[dev]"
+          tar xzf dist/*.tar.gz -C "$RUNNER_TEMP"
+      - name: Check that the C code is compiled
+        run: python -c "from tn_seq_label import resolve_backend; resolve_backend('c')"
+      - name: Run the tests of the source package
+        run: |
+          cd "$RUNNER_TEMP"/tn_seq_label-*
+          python -m pytest -o pythonpath=
+
   sanitizers:
     name: Address and undefined behaviour sanitizers
     runs-on: ubuntu-latest
