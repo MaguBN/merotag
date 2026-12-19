@@ -94,15 +94,19 @@ class LinearChainCRF:
     Parameters
     ----------
     c2 : float, default 1.0
-        L2 penalty. Must not be negative. Larger values give smaller weights, and
-        keep ``update`` closer to the previous model.
+        L2 penalty. Must not be negative. Larger values give smaller weights and a
+        simpler model, and keep ``update`` closer to the previous one. Smaller
+        values follow the training data more closely.
     max_iter : int, default 300
-        Maximum number of training iterations.
+        Maximum number of training iterations, at least 1. There is no warning if
+        it is reached; ``opt_result.success`` is then false.
     tol : float, default 1e-6
-        Training stops when the largest gradient component is below this value.
-        It also stops when the objective almost stops changing.
+        Training stops when the largest gradient component is not above this value.
+        It also stops when the objective almost stops changing. Must not be
+        negative.
     min_count : int, default 1
-        Features that occur fewer times in the training data are ignored.
+        Features that occur fewer times in the training data are ignored. Larger
+        values give a smaller and faster model that knows fewer rare words.
     features : FeatureConfig, optional
         Token features. Default ``FeatureConfig()``.
     verbose : bool, default False

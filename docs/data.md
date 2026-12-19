@@ -14,7 +14,7 @@ Returns a list of [`Sequence`](#sequence).
 
 ### What `data` can be
 
-`data` is one item or an iterable of items. Items of different kinds can be mixed.
+`data` is one item or a list of items, and each item can give several sequences. Items of different kinds can be mixed.
 
 | Item | Read as |
 | :--- | :--- |
@@ -23,7 +23,18 @@ Returns a list of [`Sequence`](#sequence).
 | `Sequence` | Itself, unchanged |
 | List or array of strings | Tokens |
 | List of `(token, label)` pairs | Labelled tokens |
-| `dict` | Record with `tokens` or `text`, and optional `labels` |
+| `dict` | Record with `tokens` or `text`, and optional `labels`. `tokens` can also be a list of lines |
+
+pandas, polars, and Hugging Face `datasets` are optional. Cells may hold text or lists. NumPy arrays and series are read as lists, and numeric ones are not supported.
+
+A single sequence must also be inside a list:
+
+| Call | Read as |
+| :--- | :--- |
+| `load_data([["the", "dog"]])` | One sequence with two tokens |
+| `load_data(["the", "dog"])` | Two paths: raises `FileNotFoundError` |
+| `load_data([[("the", "DET"), ("dog", "NOUN")]])` | One labelled sequence |
+| `load_data([("the", "DET"), ("dog", "NOUN")])` | **Two sequences without labels**, with the tokens `the DET` and `dog NOUN` |
 
 With `y`, `data` is a list of token lists and `y` a list of label lists. Labels can also be text, such as `"DET NOUN"`.
 
@@ -40,16 +51,18 @@ assert tokens[0].y is None and records[0].name == "s1"
 
 ### Options
 
+They are given by name, also in `fit`, `update`, and `predict`: `HMM().fit("train.csv", label_col="tags")`.
+
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
 | `y` | `None` | Labels of each sequence, separate from `data` |
-| `sep` | `"::"` | Separator between token and label. The last one in each token counts |
+| `sep` | `"::"` | Separator between token and label in text. It must not contain spaces. The last one in each token counts: `std::sort::FUNC` is the token `std::sort` |
 | `text_col` | `"text"` | Column or key with the tokens or the text. With the default, `tokens` is used first in tables and JSON |
 | `label_col` | `"labels"` | Column or key with the labels. `None` ignores them |
 | `group_col` | `None` | Column or key that identifies the sequence when each row holds one token (tables, CSV, TSV, JSON). A blank value continues the previous sequence |
-| `per_line` | `False` | One sequence per line of text. Does not apply to `Sequence` objects |
-| `reverse_lines` | `False` | Read the tokens of each line from right to left |
-| `label_set` | `None` | Allowed labels. Any label is allowed by default |
+| `per_line` | `False` | One sequence per line of text, instead of one with several lines. Does not apply to `Sequence` objects |
+| `reverse_lines` | `False` | Models read the tokens of each line from right to left. Predictions come in that order; see [`natural_predictions`](#natural_predictions) |
+| `label_set` | `None` | Allowed labels, such as `{"DET", "NOUN"}`. Another label raises `AnnotationError`, which finds typing errors. Any label is allowed by default |
 | `annotated` | `None` | `False` keeps tokens that contain `sep` unchanged. `True` requires a label on every token. By default, text is labelled if any token contains `sep` |
 
 ```python
@@ -64,35 +77,90 @@ assert [s.tokens for s in seqs] == [["the", "dog"], ["it"]]
 
 ### File formats
 
-Files must be UTF-8. A byte order mark is accepted.
+Files must be UTF-8. A byte order mark is accepted. The extension sets the format:
 
-| Extension | Content | Function |
+| Extension | One sequence is | Function |
 | :--- | :--- | :--- |
-| `.ann`, `.txt` | `the::DET dog::NOUN`, or plain tokens. One sequence per file, or per line with `per_line=True` | `load_ann_file` |
-| `.csv`, `.tsv` | Header with a `text` column and an optional `labels` column | `load_csv` |
-| `.json` | One record or a list of records | `load_json` |
-| `.jsonl` | One record per line | `load_json` |
-| `.conll` | One token per line: first column token, last column label. Blank line between sequences | `load_conll` |
-| `.conllu` | CoNLL-U: `FORM` as token and `UPOS` as label | `load_conll` |
+| `.ann`, `.txt` | The whole file, or one line with `per_line=True` | [`load_ann_file`](#load_ann_file) |
+| `.csv`, `.tsv` | One row, or the rows with the same value in `group_col` | [`load_csv`](#load_csv) |
+| `.json` | One record of a list, or the only record | [`load_json`](#load_json) |
+| `.jsonl` | One line with a record | [`load_json`](#load_json) |
+| `.conll`, `.conllu` | The lines up to a blank line | [`load_conll`](#load_conll) |
 
 Directories are read in name order, without subdirectories. Files with other extensions are ignored.
 
-In CSV and TSV files, text that contains the column delimiter must be quoted, and a quotation mark must be written as `""""`. `pandas.DataFrame.to_csv` does both.
+**Text** (`.ann`, `.txt`): tokens separated by spaces, each with its label, or without labels.
 
-`meta["source"]` of every sequence read from a file holds its path.
+```text
+the::DET dog::NOUN barks::VERB
+it::PRON sleeps::VERB
+```
 
-### Unknown labels
+**CSV and TSV**: a header, a column with the tokens, and an optional column with the labels. Labels are separated by spaces or written as a JSON list. Without labels in `label_col`, the text can hold `token::LABEL` pairs. Other columns are kept in `meta`.
 
-`None`, NaN, `null`, and blank cells are unknown labels, stored as `None`. [Each model treats them differently](README.md#which-model-to-use).
+```text
+id,text,labels
+s1,the dog barks,DET NOUN VERB
+s2,it sleeps,"[""PRON"", null]"
+```
+
+Text that contains the column delimiter must be quoted, and a token that is a quotation mark must be written as `""""`. `pandas.DataFrame.to_csv` does both.
+
+**JSON and JSON Lines**: each record is an object with `tokens` or `text` and optional `labels`, a list of tokens, or a list of `[token, label]` pairs. `tokens` can also be a list of lines.
+
+```text
+{"id": "s1", "tokens": ["the", "dog"], "labels": ["DET", "NOUN"]}
+{"text": "it sleeps", "labels": "PRON VERB"}
+[["a", "DET"], ["cat", "NOUN"]]
+```
+
+**CoNLL** (`.conll`): one token per line. The first column is the token and the last one the label; other columns are ignored. `.conllu` files use the columns `FORM` and `UPOS`.
+
+```text
+the DET
+dog NOUN
+
+it PRON
+sleeps VERB
+```
+
+### Names and other information
+
+| | `name` | `meta` |
+| :--- | :--- | :--- |
+| Records and table rows | The value of `id`, or the position (the line number in `.jsonl`) | The columns or keys that are not tokens or labels |
+| Rows joined by `group_col` | The value of `group_col` | `{group_col: value}` |
+| `.ann`, `.txt` | The file name | Empty |
+| `.conll`, `.conllu` | The file name and the position | Empty |
+
+Every sequence read from a file also has its path in `meta["source"]`.
+
+### Labels
+
+Labels are stored as text.
+
+- Numbers are converted: `1` and `1.0` become `"1"`.
+- In a Hugging Face `Dataset` that declares label names, numbers become these names, and negative numbers are unknown labels.
+- `None`, NaN, `null`, and blank cells are unknown labels, stored as `None`. The label `_` is also unknown in `.conllu`.
+
+Each model treats unknown labels in its own way:
+
+| Model | Tokens with an unknown label |
+| :--- | :--- |
+| `HMM` | Not counted, nor the label pairs next to them |
+| `MEMM` | Skipped. The next token is trained without a previous label |
+| `LinearChainCRF` | Used. Training sums over all the labels that they could have |
 
 ### Errors
 
 | Error | Cause |
 | :--- | :--- |
 | `FileNotFoundError` | A path does not exist. It also happens if text is given instead of a path |
-| `TypeError` | Numeric arrays, or `y` together with files or tables |
+| `TypeError` | Numeric arrays, `y` together with files or tables, or text in `label_set` |
 | `ValueError` | Unsupported extension, invalid content, missing column, or wrong number of labels |
 | `AnnotationError` | Missing token, or missing or invalid label. A subclass of `ValueError` |
+
+Messages name the file and the line, row, or record.
 
 ## `Sequence`
 
@@ -112,7 +180,9 @@ Sequence of tokens grouped by line.
 | `tokens` | `list[str]` | Tokens in the order of `order`. Read-only |
 | `y` | `list[str \| None]` or `None` | Labels in the order of `order`. Read-only |
 
-`len(seq)` is the number of tokens. Raises `TypeError` if `lines` is a flat list of tokens, and `ValueError` if `labels` has another layout.
+`len(seq)` is the number of tokens. Raises `TypeError` if `lines` is a flat list of tokens, and `ValueError` if `labels` has another layout or `order` does not have every position once.
+
+Lines matter to the [features](features.md) of `MEMM` and `LinearChainCRF`, which describe the line and the lines next to it. `HMM` reads the tokens one after another.
 
 ```python
 from tn_seq_label import Sequence
@@ -148,7 +218,16 @@ assert parse_ann_text("std::sort", annotated=False).tokens == ["std::sort"]
 as_sequence(data, name="", reverse_lines=False, label_set=None)
 ```
 
-Converts one list of tokens or pairs to a `Sequence` with one line. `predict_one` uses it. A list of lists with two strings each is always read as `(token, label)` pairs.
+Converts one list of tokens or pairs to a `Sequence` with one line. `predict_one` uses it. A `Sequence` is returned unchanged.
+
+A list of lists with two strings each is always read as `(token, label)` pairs. For lines with two tokens, use `Sequence`.
+
+```python
+from tn_seq_label import as_sequence
+
+assert as_sequence(["the", "dog"]).tokens == ["the", "dog"]
+assert as_sequence([("the", "DET"), ("dog", None)]).y == ["DET", None]
+```
 
 ### `load_ann_file`
 
@@ -175,7 +254,15 @@ load_csv(path, text_col="text", label_col="labels", reverse_lines=False,
          label_set=None, sep="::", delimiter=",", annotated=None, group_col=None)
 ```
 
-Loads one CSV file. `delimiter` is the character between columns. Labels are separated by spaces or written as a JSON list. Other columns are kept in `meta`, and a column `id` gives the name.
+Loads one CSV file in the [format above](#file-formats). `delimiter` is the character between columns, such as `"\t"` or `";"`. `load_data` uses a tab for `.tsv` and a comma for `.csv`.
+
+```python
+from pathlib import Path
+from tn_seq_label import load_csv
+
+Path("semicolon.csv").write_text("text;labels\nthe dog;DET NOUN\n")
+assert load_csv("semicolon.csv", delimiter=";")[0].y == ["DET", "NOUN"]
+```
 
 ### `load_json`
 
@@ -184,7 +271,7 @@ load_json(path, text_col="text", label_col="labels", reverse_lines=False,
           label_set=None, sep="::", annotated=None, group_col=None)
 ```
 
-Loads one JSON or JSON Lines file. A record is an object with `tokens` (a list, or a list of lines) or `text` and optional `labels`, a list of tokens or `[token, label]` pairs, or text.
+Loads one JSON or JSON Lines file in the [format above](#file-formats). A record can also be text, with or without `token::LABEL` pairs.
 
 ### `load_conll`
 
@@ -218,7 +305,7 @@ assert natural_predictions(seqs[0], model.predict_one(seqs[0])) == ["DET", "NOUN
 check_label(lab, label_set, where)
 ```
 
-Returns the label `lab`, or raises `AnnotationError` if it is empty or not in `label_set`. `where` starts the error message. `label_set=None` allows any label.
+Returns the label `lab`, or raises `AnnotationError` if it is empty or not in `label_set`. `where` starts the error message. `label_set=None` allows any label. The loading functions use it for every label.
 
 ### `AnnotationError`
 

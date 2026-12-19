@@ -12,9 +12,11 @@ Traditional NLP models for sequence labelling (**HMM**, **MEMM**, and **Linear-C
 
 ## Documentation
 
-The [documentation](https://github.com/MaguBN/tn-seq-label/blob/main/docs/README.md) describes every class, function, parameter, and attribute:
+The [documentation](https://github.com/MaguBN/tn-seq-label/blob/main/docs/README.md) describes every class, function, parameter, and attribute. Each model has a page that explains its hyperparameters, with their effect on real data:
 
-- [Models](https://github.com/MaguBN/tn-seq-label/blob/main/docs/models.md)
+- [HMM](https://github.com/MaguBN/tn-seq-label/blob/main/docs/hmm.md)
+- [MEMM](https://github.com/MaguBN/tn-seq-label/blob/main/docs/memm.md)
+- [Linear-Chain CRF](https://github.com/MaguBN/tn-seq-label/blob/main/docs/crf.md)
 - [Data](https://github.com/MaguBN/tn-seq-label/blob/main/docs/data.md)
 - [Features](https://github.com/MaguBN/tn-seq-label/blob/main/docs/features.md)
 - [Model files](https://github.com/MaguBN/tn-seq-label/blob/main/docs/model-files.md)
@@ -47,7 +49,7 @@ tests/
 ├── test_hmm.py   # HMM training, OOV smoothing, and round-trip tests
 ├── test_memm.py  # MEMM training, features, brute-force Viterbi, and round-trip tests
 └── test_crf.py   # Brute-force FB/Viterbi checks, finite-difference gradients, and round-trip tests
-docs/             # Documentation of every class and function
+docs/             # Documentation, with one page for each model
 benchmarks/
 └── backends.py   # C and Python timings
 setup.py          # Compiles the C code
@@ -141,7 +143,7 @@ Model files do not depend on the backend. `python benchmarks/backends.py` compar
 `MEMM` and `LinearChainCRF` use the same token features, set with `FeatureConfig`. `FeatureConfig(identity_only=True)` uses only the token itself, which trains faster. Two feature groups are off by default:
 
 - `word_tracking`: marks words that occur earlier in the sequence.
-- `line_flow`: adds the words of earlier lines. It has no effect on single-line sequences.
+- `line_flow`: adds the words of earlier lines.
 
 ```python
 from tn_seq_label import FeatureConfig
@@ -160,7 +162,7 @@ crf = LinearChainCRF(features=features)
 
 ## Input Data
 
-`fit` and `predict` of every model accept a file, a directory, a list of files, a table, or in-memory data:
+`fit`, `update`, and `predict` of every model accept a file, a directory, a list of files, a table, or in-memory data:
 
 ```python
 model = HMM().fit("train.csv")
@@ -222,7 +224,7 @@ Training data may contain tokens with an unknown label (`None` or a missing valu
 
 ### Options
 
-Options for `fit`, `predict`, and `load_data`:
+Options for `fit`, `update`, `predict`, and `load_data`:
 
 - `sep`: separator between token and label. Default `"::"`.
 - `text_col`, `label_col`: CSV/TSV column or JSON key names. Defaults `"text"` and `"labels"`.
@@ -249,7 +251,7 @@ print(seqs[0].tokens, seqs[0].y)
 pytest -v
 ```
 
-GitHub Actions runs the tests on Linux, Windows, and macOS with Python 3.10 to 3.15 (`.github/workflows/ci.yml`). It also tests the minimum dependency versions, Python without the GIL, an installation without a C compiler, and the C code with memory checks.
+GitHub Actions runs the tests on Linux, Windows, and macOS with Python 3.10 to 3.15 (`.github/workflows/ci.yml`). It also tests the minimum dependency versions, Python without the GIL, an installation without a C compiler, and the C code with memory checks, and runs `ruff check .` and `mypy`. Tests with the mark `speed` compare running times and are not run there.
 
 ## License
 

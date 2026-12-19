@@ -16,6 +16,7 @@ from tn_seq_label import (
     FeatureConfig,
     LinearChainCRF,
     Sequence,
+    load_data,
     sequence_features,
 )
 
@@ -136,15 +137,37 @@ def test_signatures_in_the_pages_are_current(name):
 
 @pytest.mark.parametrize("model_cls", MODELS)
 def test_model_attributes_and_methods_are_documented(model_cls):
-    page = TEXT[ROOT / "docs" / "models.md"]
-    common = page[page.index("## Common methods") : page.index("## `HMM`")]
     section, doc = _section(model_cls.__name__), inspect.getdoc(model_cls)
     attributes = [a for a in vars(model_cls()) if not a.startswith("_")] + ["config"]
     for attribute in attributes:
         assert _has_word(attribute, section), f"docs: {attribute}"
         assert _has_word(attribute, doc), f"docstring: {attribute}"
     for method in _methods(model_cls):
-        assert _has_word(method, common + section), f"docs: {method}"
+        assert _has_word(method, section), f"docs: {method}"
+
+
+@pytest.mark.parametrize("cls", [*MODELS, FeatureConfig])
+def test_every_hyperparameter_and_method_has_its_own_section(cls):
+    section = _section(cls.__name__)
+    names = _parameters(cls)
+    if cls is not FeatureConfig:
+        names += _methods(cls)
+    headings = re.findall(r"^###+ (.*)$", section, re.M)
+    explained = {name for h in headings for name in re.findall(r"`(\w+)`", h)}
+    assert set(names) <= explained, set(names) - explained
+
+
+def test_examples_of_file_formats_can_be_loaded(tmp_path):
+    page = TEXT[ROOT / "docs" / "data.md"]
+    page = page[page.index("### File formats") : page.index("### Names and")]
+    blocks = re.findall(r"^```text\n(.*?)^```", page, re.M | re.S)
+    for block, ext in zip(blocks, ["txt", "csv", "jsonl", "conll"]):
+        path = tmp_path / f"a.{ext}"
+        path.write_text(block, encoding="utf-8")
+        seqs = load_data(path, per_line=ext == "txt")
+        assert len(seqs) == (3 if ext == "jsonl" else 2), ext
+        assert all(seq.y for seq in seqs), ext
+    assert len(blocks) == 4
 
 
 def test_data_classes_are_documented():

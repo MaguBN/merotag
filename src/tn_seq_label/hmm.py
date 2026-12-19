@@ -53,8 +53,10 @@ class HMM:
     Parameters
     ----------
     alpha : float, default 1.0
-        Value added to every count. Must be positive. Small values trust the
-        training counts more.
+        Value added to every count, so that nothing has a probability of zero.
+        Must be positive. Smaller values stay closer to the training counts, and
+        larger ones make all probabilities more alike. With many rare tokens, as in
+        natural language, values such as 0.1 are often better than the default.
     config : HMMConfig, optional
         Hyperparameters in one object. It replaces the arguments above.
     backend : {"auto", "c", "python"}, default "auto"

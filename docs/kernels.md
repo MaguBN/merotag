@@ -1,6 +1,6 @@
 # Kernels
 
-The algorithms behind the models can be called directly with NumPy arrays. N is the number of sequences, T the number of tokens, and L the number of labels.
+The algorithms behind the models can be called directly with NumPy arrays, for example to decode the scores of another model. Training and prediction do not need this page. N is the number of sequences, T the number of tokens, and L the number of labels.
 
 The score of a label sequence is the sum of:
 
@@ -43,7 +43,8 @@ Returns `(path, score)`: the label indices with the highest score, and that scor
 | `backend` | | `"auto"`, `"c"`, or `"python"` |
 
 - Each step takes the lowest label index in a tie.
-- Scores may be `-inf`, for a label or pair that is not allowed. NaN and `inf` raise `ValueError`.
+- Scores may be `-inf`, for a label or pair that is not allowed.
+- NaN, `inf`, no tokens, no labels, and arrays of the wrong shape raise `ValueError`.
 - If no label sequence is possible, the score is `-inf` and the path has no meaning.
 
 ### `forward_backward_batch`
@@ -67,7 +68,7 @@ Returns `(log_z, node, edge)` for N sequences with the same number of tokens.
 | `node` | `(N, T, L)` | Probability of each label at each token |
 | `edge` | `(N, L, L)` | Expected number of times that each label (column) follows another (row) |
 
-If no label sequence is possible, `log_z` is `-inf` and the other results are NaN. Other threads must not change the arrays during the call.
+If no label sequence is possible, `log_z` is `-inf` and the other results are NaN. No tokens, no labels, and arrays of the wrong shape raise `ValueError`. Other threads must not change the arrays during the call.
 
 ### `forward_backward`
 
@@ -83,7 +84,7 @@ The same for one sequence: `emis`, `mask`, and `node` have shape `(T, L)`, `edge
 sequence_score(emis, trans, start, end, y)
 ```
 
-Returns the score of the label indices `y`. Its probability is `exp(score - log_z)`.
+Returns the score of the label indices `y`, one for each token, which must not be empty. Its probability is `exp(score - log_z)`.
 
 ### `resolve_backend`
 
@@ -91,7 +92,7 @@ Returns the score of the label indices `y`. Its probability is `exp(score - log_
 resolve_backend(backend="auto")
 ```
 
-Returns the backend that a model would use, `"c"` or `"python"`.
+Returns the backend that a model would use, `"c"` or `"python"`. Raises `RuntimeError` for `"c"` if it is not compiled, and `ValueError` for other values.
 
 ## Backends
 

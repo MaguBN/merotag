@@ -9,25 +9,121 @@ FeatureConfig(window=2, affixes=(2, 3), line_bag=True, cross_line=True,
               word_tracking=False, line_flow=False, identity_only=False)
 ```
 
-| Attribute | Default | Description |
-| :--- | :--- | :--- |
-| `window` | `2` | Number of tokens before and after that are used, in the same line |
-| `affixes` | `(2, 3)` | Lengths of the prefixes and suffixes |
-| `line_bag` | `True` | Use the first token and all the tokens of the line |
-| `cross_line` | `True` | Use the position of the line and the lines next to it. Has no effect on sequences with one line |
-| `word_tracking` | `False` | `True` marks words that occur earlier in the sequence. A regular expression tracks only the words that match it, with the words they were defined from |
-| `line_flow` | `False` | Use the words of earlier lines |
-| `identity_only` | `False` | Use only the token itself, and ignore all the options above. Trains faster |
+| Option | Type | Default | Uses |
+| :--- | :--- | :--- | :--- |
+| [`window`](#window) | `int` | `2` | Tokens before and after |
+| [`affixes`](#affixes) | `tuple[int, ...]` | `(2, 3)` | First and last characters |
+| [`line_bag`](#line_bag) | `bool` | `True` | All the tokens of the line |
+| [`cross_line`](#cross_line) | `bool` | `True` | Position of the line and the lines next to it |
+| [`word_tracking`](#word_tracking) | `bool` or `str` | `False` | Earlier occurrences of the word |
+| [`line_flow`](#line_flow) | `bool` | `False` | Words of all earlier lines |
+| [`identity_only`](#identity_only) | `bool` | `False` | Only the token. The options above are ignored |
 
-Raises `ValueError` if `window` is negative, a length in `affixes` is below 1, or `word_tracking` is not a valid expression. Methods: `to_dict()` and the class method `from_dict(d)`.
+Raises `ValueError` if `window` is negative, a length in `affixes` is below 1, or `word_tracking` is not a valid expression. The options are also attributes of the object, with `affixes` as a tuple.
+
+| Method | Description |
+| :--- | :--- |
+| `to_dict()` | Returns the values as a `dict` that can be written as JSON |
+| `from_dict(d)` | Class method. Creates the object from that `dict`. Missing keys take the defaults |
 
 ```python
 from tn_seq_label import FeatureConfig, LinearChainCRF, MEMM
 
 memm = MEMM(features=FeatureConfig(identity_only=True))
 crf = LinearChainCRF(features=FeatureConfig(window=1, affixes=(1, 2, 3)))
-code = LinearChainCRF(features=FeatureConfig(word_tracking=r"var\d+", line_flow=True))
 ```
+
+A *line* is one of the lists in [`Sequence.lines`](data.md#sequence). A list of tokens is a sequence with one line. Text with several lines is one sequence with several lines, unless `per_line=True` is used.
+
+More features give the model more information, but make it larger and slower, and can make it learn accidents of a small training set.
+
+Accuracy on English parts of speech, with 1,000 training sentences of one line each, and one option changed at a time ([about these numbers](README.md#about-the-measurements)):
+
+| Options | `MEMM` | `LinearChainCRF` | Features |
+| :--- | :--- | :--- | :--- |
+| Default | 84.9% | 85.2% | 76,781 |
+| `window=0` | 83.6% | 85.1% | 58,692 |
+| `window=1` | 84.9% | 85.5% | 67,909 |
+| `window=3` | 84.5% | 85.0% | 85,415 |
+| `affixes=()` | 79.0% | 79.4% | 73,315 |
+| `affixes=(1, 2, 3)` | 84.9% | 85.7% | 76,918 |
+| `affixes=(1, 2, 3, 4)` | 85.4% | 86.1% | 80,831 |
+| `line_bag=False` | **85.9%** | **86.5%** | 57,405 |
+| `word_tracking=True` | 84.9% | 85.2% | 76,783 |
+| `identity_only=True` | 75.7% | 78.3% | 4,737 |
+
+Affixes matter most in this test, and `line_bag` does more harm than good: for ordinary sentences, start with `line_bag=False`. The sentences have one line, so `cross_line` and `line_flow` have no effect on them.
+
+Options can be combined with the other hyperparameters. `line_bag=False` with `C=10` gave 86.8% (`MEMM`), and with `c2=0.1` gave 87.4% (`LinearChainCRF`), the best result of all the tests.
+
+### `window`
+
+Number of tokens before and after the current one that the model sees, in the same line. For each of them it sees the token and its [class](#token_class).
+
+With `window=1`, the token `dog` in `the dog barks` has the features `w-1=the` and `w+1=barks`. With `window=2` it also has `w-2=<BOL>` and `w+2=<EOL>`, because the line ends there.
+
+- `0`: only the pairs with the previous and the next token (`w-1|w` and `w|w+1`), which are always present.
+- `1` or `2`: enough for most data.
+- `3` or more: for labels that depend on distant tokens. Every step adds up to four features to each token.
+
+### `affixes`
+
+Lengths of the prefixes and suffixes. With `(2, 3)`, the token `walking` has `pre2=wa`, `suf2=ng`, `pre3=wal`, and `suf3=ing`. A token that is not longer than a length does not get that prefix and suffix.
+
+They help with words that are not in the training data, because endings often tell the kind of word. Without them, the accuracy on these words fell from 69% to 59% (`LinearChainCRF`). Use `()` for no affixes, for example if the tokens are codes or symbols. Add `1` or `4` for languages with rich endings.
+
+### `line_bag`
+
+`True` gives every token the whole set of tokens in its line (`inline=...`) and the first token of the line (`line0=...`), without their position.
+
+It can help if the kind of line decides the labels, as in log lines or commands. In ordinary sentences it gives every token many features that say little about it: with `False`, the models above were better and trained in about two thirds of the time.
+
+### `cross_line`
+
+`True` adds the number of the line, counted from the start and from the end, and the first token of the previous and the next line.
+
+It helps with documents that have a structure, such as a header, a body, and a signature. It has no effect on sequences with one line.
+
+### `word_tracking`
+
+Follows words through the sequence.
+
+- `False`: off.
+- `True`: every token gets `word_seen=True` if the same word occurs earlier in the sequence, and `word_seen=False` if it does not.
+- A regular expression: only the words that match it at the start of the token are followed. For each of them, the model also sees the words that it was defined from. A line defines the tracked word that it starts with.
+
+Use an expression for names that are defined in the sequence, such as variables in source code:
+
+```python
+from tn_seq_label import Sequence, sequence_features
+
+seq = Sequence([["var1", "=", "input"], ["var2", "=", "var1"], ["print", "var2"]])
+cfg = FeatureConfig(word_tracking=r"var\d+")
+last = sequence_features(seq, cfg)[-1]  # var2 in the last line
+assert "word_seen=True" in last
+assert "word_from=input" in last  # var2 comes from var1, which comes from input
+```
+
+With `var\d+`, the token `var3_1` counts as the word `var3`, the part that matches.
+
+### `line_flow`
+
+`True` gives every token the set of words that occur in earlier lines (`hist=...`). With an expression in `word_tracking`, tracked words are left out of this set, and each token also gets its role in the line: the tracked word that the line starts with (`HEAD`), the rest of that line (`BODY`), or `OTHER`.
+
+Without an expression, it has no effect on the first line or on sequences with one line. In sequences with many lines it creates many features, and training is much slower.
+
+```python
+cfg = FeatureConfig(word_tracking=r"var\d+", line_flow=True)
+first, *_, last = sequence_features(seq, cfg)
+assert "role=HEAD" in first and "role=OTHER" in last
+assert "hist=input" in last
+```
+
+### `identity_only`
+
+`True` uses only the token itself, and the options above have no effect. The model still uses the previous label (`MEMM`) or the pairs of labels (`LinearChainCRF`).
+
+Training is about ten times faster. Use it for a first experiment, for a comparison with `HMM`, or if the tokens are symbols from a small fixed list.
 
 ## List of features
 

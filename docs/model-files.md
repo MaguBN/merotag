@@ -11,7 +11,7 @@
 All formats hold the same values with full precision. Loading a file never executes code. Other extensions raise `ValueError`.
 
 ```python
-from tn_seq_label import HMM, LinearChainCRF
+from tn_seq_label import LinearChainCRF
 
 crf = LinearChainCRF().fit([["the", "dog"]], [["DET", "NOUN"]])
 crf.save("crf.npz")
@@ -20,7 +20,7 @@ assert loaded.predict_one(["the", "dog"]) == ["DET", "NOUN"]
 loaded.update([["a", "cat"]], [["DET", "NOUN"]])  # continue training
 ```
 
-`load` is a method of the class that saved the file. Another class raises `ValueError`. The file does not hold `backend`, `verbose`, or `opt_result`.
+`load` must be called on the class that saved the file: `HMM.load`, `MEMM.load`, or `LinearChainCRF.load`. Another class raises `ValueError`. The file does not hold `backend`, `verbose`, or `opt_result`.
 
 ## Content
 
