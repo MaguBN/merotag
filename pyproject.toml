@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "merotag"
-version = "0.1.0rc1"
+version = "0.1.0"
 description = "Traditional NLP sequence labelling models (HMM, MEMM, CRF) for training, saving, and executing."
 readme = "README.md"
 license = "Apache-2.0"
